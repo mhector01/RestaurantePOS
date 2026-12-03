@@ -32,6 +32,10 @@ model Restaurant {
   plan          Plan?     @relation(fields: [planId], references: [id])
   paidUntil     DateTime?
   source        String    @default("PLATAFORMA") // PLATAFORMA (lo creó el equipo) o REGISTRO (se registró solo)
+  // Modo sin conexión (aparatos que trabajan sin internet y sincronizan después). Lo enciende la plataforma.
+  offlineMode   Boolean   @default(false)
+  // Llave para el hash de los PIN (User.pinHash). Se copia a los aparatos para validar el PIN sin internet.
+  pinKey        String    @default(dbgenerated("replace((gen_random_uuid())::text, '-'::text, ''::text)"))
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -65,6 +69,9 @@ model Restaurant {
   paymentDiscounts     PaymentDiscount[]
   expenses             Expense[]
   cardCheckouts        CardCheckout[]
+  devices              Device[]
+  syncOperations       SyncOperation[]
+  invoiceBlocks        InvoiceBlock[]
 }
 
 // Nuestras tablas
@@ -78,6 +85,7 @@ model Area {
   position     Int        @default(0)
   tables       Table[]
   createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @default(now()) @updatedAt
 
   @@index([restaurantId])
 }
@@ -111,6 +119,7 @@ model Category {
   name         String
   kitchen      Boolean    @default(true) // Sus productos se envían a la pantalla de cocina
   products     Product[]
+  updatedAt    DateTime   @default(now()) @updatedAt
 
   @@unique([restaurantId, name])
 }
@@ -138,6 +147,7 @@ model Product {
   comboOptions ComboOption[] // Combos en los que este producto es una opción
   orderParts   OrderItemPart[]
   createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @default(now()) @updatedAt
 
   @@index([restaurantId])
 }
@@ -154,6 +164,7 @@ model ComboSlot {
   quantity     Int           @default(1) // Ej. 2 piezas de pollo
   position     Int           @default(0)
   options      ComboOption[]
+  updatedAt    DateTime      @default(now()) @updatedAt
 
   @@index([restaurantId])
 }
@@ -168,6 +179,7 @@ model ComboOption {
   product      Product    @relation(fields: [productId], references: [id])
   extraPrice   Float      @default(0) // Recargo por elegir esta opción (ej. +L10 por jugo natural)
   position     Int        @default(0)
+  updatedAt    DateTime   @default(now()) @updatedAt
 
   @@index([restaurantId])
 }
@@ -189,9 +201,16 @@ model Order {
   userId       Int?
   user         User?         @relation(fields: [userId], references: [id])
 
+  // Sin conexión: id creado por el aparato, qué aparato lo hizo y cuándo llegó al servidor
+  uid      String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deviceId Int?
+  device   Device?   @relation(fields: [deviceId], references: [id])
+  syncedAt DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([restaurantId, uid])
   @@index([restaurantId])
 }
 
@@ -208,7 +227,9 @@ model OrderItem {
   // Combos: lo que se eligió. "variant" identifica la combinación para juntar líneas iguales.
   variant      String          @default("")
   parts        OrderItemPart[]
+  uid          String          @default(dbgenerated("gen_random_uuid()")) @db.Uuid
 
+  @@unique([restaurantId, uid])
   @@index([restaurantId])
 }
 
@@ -223,7 +244,9 @@ model OrderItemPart {
   product      Product    @relation(fields: [productId], references: [id])
   quantity     Int        @default(1)
   slotName     String
+  uid          String     @default(dbgenerated("gen_random_uuid()")) @db.Uuid
 
+  @@unique([restaurantId, uid])
   @@index([restaurantId])
 }
 
@@ -241,7 +264,9 @@ model KitchenItem {
   status       String     @default("PENDING") // PENDING → READY → SERVED
   createdAt    DateTime   @default(now())
   readyAt      DateTime?
+  uid          String     @default(dbgenerated("gen_random_uuid()")) @db.Uuid
 
+  @@unique([restaurantId, uid])
   @@index([restaurantId, status])
 }
 
@@ -263,6 +288,13 @@ model Payment {
   discounts    PaymentDiscount[]
   createdAt    DateTime          @default(now())
 
+  // Sin conexión: id creado por el aparato, qué aparato cobró y cuándo llegó al servidor
+  uid      String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deviceId Int?
+  device   Device?   @relation(fields: [deviceId], references: [id])
+  syncedAt DateTime?
+
+  @@unique([restaurantId, uid])
   @@index([restaurantId])
 }
 
@@ -272,11 +304,15 @@ model User {
   restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
   name         String
   pin          String // El PIN de 4 dígitos para que el mesero entre
+  // sha256(Restaurant.pinKey + ":" + pin) en hex: lo que se copia a los aparatos sin conexión (ver lib/pin.ts)
+  pinHash      String?
   role         String     @default("WAITER") // WAITER o ADMIN
   orders       Order[]
   createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @default(now()) @updatedAt
 
   @@unique([restaurantId, pin])
+  @@unique([restaurantId, pinHash])
 }
 
 // ---------------------------------------------------------------------------
@@ -417,18 +453,20 @@ model FiscalSettings {
 
 // Rango autorizado por la SAR para un CAI
 model InvoiceRange {
-  id           Int        @id @default(autoincrement())
-  restaurantId Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
-  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  id           Int            @id @default(autoincrement())
+  restaurantId Int            @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant   Restaurant     @relation(fields: [restaurantId], references: [id])
   cai          String
   prefix       String // "000-001-01": establecimiento, punto de emisión, tipo de documento
   rangeFrom    Int
   rangeTo      Int
   nextNumber   Int // Siguiente correlativo a usar
   deadline     DateTime // Fecha límite de emisión
-  active       Boolean    @default(true)
+  active       Boolean        @default(true)
   invoices     Invoice[]
-  createdAt    DateTime   @default(now())
+  blocks       InvoiceBlock[]
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @default(now()) @updatedAt
 
   @@index([restaurantId])
 }
@@ -465,6 +503,16 @@ model Invoice {
   replacedById Int? // Si se anuló para reemitirla con otros datos
   createdAt    DateTime     @default(now())
 
+  // Sin conexión: la emitió un aparato con un número de su bloque y llegó después al servidor
+  uid      String        @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  offline  Boolean       @default(false)
+  blockId  Int?
+  block    InvoiceBlock? @relation(fields: [blockId], references: [id])
+  deviceId Int?
+  device   Device?       @relation(fields: [deviceId], references: [id])
+  syncedAt DateTime?
+
+  @@unique([restaurantId, uid])
   @@unique([restaurantId, number])
   @@index([restaurantId, createdAt])
   @@index([paymentId])
@@ -693,7 +741,9 @@ model PaymentDiscount {
   appliedBy       String? // Mesero que cobró
   authorizedBy    String? // Encargado que autorizó con su PIN
   createdAt       DateTime   @default(now())
+  uid             String     @default(dbgenerated("gen_random_uuid()")) @db.Uuid
 
+  @@unique([restaurantId, uid])
   @@index([restaurantId, createdAt])
   @@index([paymentId])
 }
@@ -736,4 +786,79 @@ model Expense {
   updatedAt      DateTime   @updatedAt
 
   @@index([restaurantId, date])
+}
+
+// ---------------------------------------------------------------------------
+// MODO SIN CONEXIÓN: aparatos, bitácora de sincronización y bloques de facturas
+// (ver docs/plan-offline-fase1.md). Solo se usan si Restaurant.offlineMode está encendido.
+// ---------------------------------------------------------------------------
+
+// Caja, tablet, teléfono o servidor local autorizado para trabajar sin internet
+model Device {
+  id               Int        @id @default(autoincrement())
+  restaurantId     Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant       Restaurant @relation(fields: [restaurantId], references: [id])
+  name             String // "Caja 1", "Tablet terraza"
+  kind             String     @default("CAJA") // CAJA, MESERO, COCINA o SERVIDOR_LOCAL
+  canInvoice       Boolean    @default(false) // Cobra y factura: recibe bloques de números de factura
+  uid              String?    @db.Uuid // Lo genera el aparato al emparejarse
+  tokenHash        String?    @unique // Hash del token con que se autentica (el token solo lo guarda el aparato)
+  pairingCodeHash  String? // Código de un solo uso para emparejar, mientras no se use
+  pairingExpiresAt DateTime?
+  lastSeenAt       DateTime?
+  revokedAt        DateTime? // Dado de baja (perdido, dañado…): ya no puede sincronizar
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @default(now()) @updatedAt
+
+  orders         Order[]
+  payments       Payment[]
+  invoices       Invoice[]
+  syncOperations SyncOperation[]
+  invoiceBlocks  InvoiceBlock[]
+
+  @@unique([restaurantId, uid])
+  @@index([restaurantId])
+}
+
+// Cada operación que manda un aparato. opId evita aplicar dos veces la misma si llega repetida.
+model SyncOperation {
+  id           Int        @id @default(autoincrement())
+  restaurantId Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  opId         String     @db.Uuid
+  deviceId     Int
+  device       Device     @relation(fields: [deviceId], references: [id])
+  type         String // order.addItem, payment.charge, kitchen.markReady…
+  payload      Json
+  clientAt     DateTime // Hora del aparato al hacerla
+  status       String // APPLIED, CONFLICT o REJECTED
+  result       Json?
+  reviewedBy   String? // Encargado que revisó un conflicto
+  reviewedAt   DateTime?
+  createdAt    DateTime   @default(now())
+
+  @@unique([restaurantId, opId])
+  @@index([restaurantId, status])
+  @@index([deviceId, createdAt])
+}
+
+// Números de factura apartados para un aparato, para que facture sin internet sin repetir números
+model InvoiceBlock {
+  id           Int          @id @default(autoincrement())
+  restaurantId Int          @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant   Restaurant   @relation(fields: [restaurantId], references: [id])
+  rangeId      Int
+  range        InvoiceRange @relation(fields: [rangeId], references: [id])
+  deviceId     Int
+  device       Device       @relation(fields: [deviceId], references: [id])
+  fromNumber   Int
+  toNumber     Int
+  lastUsed     Int? // Último número que el aparato reportó usado
+  status       String       @default("ACTIVE") // ACTIVE, EXHAUSTED o CLOSED (los no usados quedan como no utilizados)
+  closedAt     DateTime?
+  invoices     Invoice[]
+  createdAt    DateTime     @default(now())
+
+  @@index([restaurantId, deviceId])
+  @@index([rangeId])
 }
