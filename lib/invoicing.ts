@@ -1,6 +1,7 @@
 import prisma from "@/lib/prisma";
 import { currentRestaurantId } from "@/lib/tenant";
 import type { Prisma } from "@prisma/client";
+import type { Tx } from "@/lib/ops/db";
 import {
   computeTotals,
   formatInvoiceNumber,
@@ -15,8 +16,8 @@ import {
 export const LOW_RANGE_LEFT = 50;
 export const DEADLINE_WARN_DAYS = 30;
 
-export async function getFiscalSettings() {
-  const found = await prisma.fiscalSettings.findFirst();
+export async function getFiscalSettings(db: Tx = prisma) {
+  const found = await db.fiscalSettings.findFirst();
   if (found) return found;
   // Primera vez del restaurante. Si dos pantallas la crean a la vez, gana una y la otra la lee.
   try {
@@ -87,13 +88,13 @@ export interface SoldItem {
 }
 
 /** Convierte lo cobrado en líneas de factura con su tasa de ISV (los combos reparten su precio). */
-export async function buildInvoiceLines(items: SoldItem[]): Promise<InvoiceLine[]> {
+export async function buildInvoiceLines(items: SoldItem[], db: Tx = prisma): Promise<InvoiceLine[]> {
   const ids = new Set<number>();
   for (const i of items) {
     ids.add(i.productId);
     i.parts?.forEach((p) => ids.add(p.productId));
   }
-  const products = await prisma.product.findMany({ where: { id: { in: [...ids] } }, select: { id: true, price: true, taxRate: true } });
+  const products = await db.product.findMany({ where: { id: { in: [...ids] } }, select: { id: true, price: true, taxRate: true } });
   const byId = new Map(products.map((p) => [p.id, p]));
 
   return items.map((i) => {
@@ -147,75 +148,80 @@ export async function issueInvoice(input: {
   discountNet?: number;
   /** Propina voluntaria aceptada: se guarda con la factura e imprime aparte, fuera de los importes. */
   tip?: number;
-}): Promise<{ invoice: InvoiceView | null; warning?: string }> {
-  const settings = await getFiscalSettings();
+}, tx?: Tx): Promise<{ invoice: InvoiceView | null; warning?: string }> {
+  const settings = await getFiscalSettings(tx);
   if (!settings.enabled) return { invoice: null };
 
   const totals = { ...computeTotals(input.lines), discount: Math.round((input.discountNet ?? 0) * 100) / 100 };
   const customerRtn = input.customer?.rtn || null;
   const customerName = (input.customer?.name || "").trim() || "Consumidor final";
 
-  try {
-    const restaurantId = await currentRestaurantId();
-    const created = await prisma.$transaction(async (tx) => {
-      // SQL directo: el filtro automático no aplica aquí, por eso va el restaurante a mano
-      const rows = await tx.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "InvoiceRange"
-        WHERE "restaurantId" = ${restaurantId} AND active = true AND "nextNumber" <= "rangeTo" AND deadline >= ${startOfToday()}
-        ORDER BY id ASC
-        LIMIT 1
-        FOR UPDATE`;
-      if (rows.length === 0) return null;
-      const range = await tx.invoiceRange.update({
-        where: { id: rows[0].id },
-        data: { nextNumber: { increment: 1 } },
-      });
-      const sequence = range.nextNumber - 1;
-      const issuer: InvoiceIssuer = {
-        legalName: settings.legalName,
-        tradeName: settings.tradeName,
-        rtn: settings.rtn,
-        address: settings.address,
-        phone: settings.phone,
-        email: settings.email,
-        footer: settings.footer,
-        cai: range.cai,
-        rangeFrom: formatInvoiceNumber(range.prefix, range.rangeFrom),
-        rangeTo: formatInvoiceNumber(range.prefix, range.rangeTo),
-        deadline: range.deadline.toISOString(),
-      };
-      const invoice = await tx.invoice.create({
-        data: {
-          number: formatInvoiceNumber(range.prefix, sequence),
-          sequence,
-          rangeId: range.id,
-          paymentId: input.paymentId,
-          orderId: input.orderId,
-          customerName,
-          customerRtn,
-          exempt: totals.exempt,
-          exonerated: totals.exonerated,
-          taxable15: totals.taxable15,
-          taxable18: totals.taxable18,
-          isv15: totals.isv15,
-          isv18: totals.isv18,
-          discount: totals.discount,
-          tip: Math.round((input.tip ?? 0) * 100) / 100,
-          total: totals.total,
-          method: input.method,
-          lines: input.lines as unknown as Prisma.InputJsonValue,
-          issuer: issuer as unknown as Prisma.InputJsonValue,
-        },
-      });
-      if (input.replaces) {
-        await tx.invoice.update({ where: { id: input.replaces }, data: { replacedById: invoice.id } });
-      }
-      return invoice;
+  const restaurantId = await currentRestaurantId();
+  const emit = async (tx: Tx) => {
+    // SQL directo: el filtro automático no aplica aquí, por eso va el restaurante a mano
+    const rows = await tx.$queryRaw<{ id: number }[]>`
+      SELECT id FROM "InvoiceRange"
+      WHERE "restaurantId" = ${restaurantId} AND active = true AND "nextNumber" <= "rangeTo" AND deadline >= ${startOfToday()}
+      ORDER BY id ASC
+      LIMIT 1
+      FOR UPDATE`;
+    if (rows.length === 0) return null;
+    const range = await tx.invoiceRange.update({
+      where: { id: rows[0].id },
+      data: { nextNumber: { increment: 1 } },
     });
-    if (!created) {
-      return { invoice: null, warning: "No hay un rango CAI vigente. Se registró el pago, pero no se emitió factura." };
+    const sequence = range.nextNumber - 1;
+    const issuer: InvoiceIssuer = {
+      legalName: settings.legalName,
+      tradeName: settings.tradeName,
+      rtn: settings.rtn,
+      address: settings.address,
+      phone: settings.phone,
+      email: settings.email,
+      footer: settings.footer,
+      cai: range.cai,
+      rangeFrom: formatInvoiceNumber(range.prefix, range.rangeFrom),
+      rangeTo: formatInvoiceNumber(range.prefix, range.rangeTo),
+      deadline: range.deadline.toISOString(),
+    };
+    const invoice = await tx.invoice.create({
+      data: {
+        number: formatInvoiceNumber(range.prefix, sequence),
+        sequence,
+        rangeId: range.id,
+        paymentId: input.paymentId,
+        orderId: input.orderId,
+        customerName,
+        customerRtn,
+        exempt: totals.exempt,
+        exonerated: totals.exonerated,
+        taxable15: totals.taxable15,
+        taxable18: totals.taxable18,
+        isv15: totals.isv15,
+        isv18: totals.isv18,
+        discount: totals.discount,
+        tip: Math.round((input.tip ?? 0) * 100) / 100,
+        total: totals.total,
+        method: input.method,
+        lines: input.lines as unknown as Prisma.InputJsonValue,
+        issuer: issuer as unknown as Prisma.InputJsonValue,
+      },
+    });
+    if (input.replaces) {
+      await tx.invoice.update({ where: { id: input.replaces }, data: { replacedById: invoice.id } });
     }
-    return { invoice: toInvoiceView(created) };
+    return invoice;
+  };
+  const noRange = { invoice: null, warning: "No hay un rango CAI vigente. Se registró el pago, pero no se emitió factura." };
+
+  // Dentro del cobro: si algo falla, el error deshace el cobro completo (no queda pagado sin factura)
+  if (tx) {
+    const created = await emit(tx);
+    return created ? { invoice: toInvoiceView(created) } : noRange;
+  }
+  try {
+    const created = await prisma.$transaction(emit);
+    return created ? { invoice: toInvoiceView(created) } : noRange;
   } catch (error) {
     console.error("No se pudo emitir la factura", error);
     return { invoice: null, warning: "No se pudo emitir la factura. Revisa la configuración de facturación." };

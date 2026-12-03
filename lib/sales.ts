@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import type { Tx } from "@/lib/ops/db";
 import type { InvoiceLine, TaxRate } from "@/lib/fiscal";
 import type { SoldItem } from "@/lib/invoicing";
 
@@ -6,8 +7,8 @@ const RATE: Record<TaxRate, number> = { "15": 0.15, "18": 0.18, EXENTO: 0 };
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 /** Costo de una unidad de cada producto según su receta (insumo × costo promedio). */
-export async function unitCosts(productIds: number[]) {
-  const recipe = await prisma.recipeItem.findMany({
+export async function unitCosts(productIds: number[], db: Tx = prisma) {
+  const recipe = await db.recipeItem.findMany({
     where: { productId: { in: productIds } },
     include: { ingredient: { select: { cost: true } } },
   });
@@ -26,59 +27,67 @@ function netOf(line: InvoiceLine) {
 
 /**
  * Registra lo cobrado en un pago para los reportes: ventas, ISV, costo y mesero.
- * Nunca bloquea el cobro; si falla solo se registra en el log.
+ * Con `tx` corre dentro de la transacción del cobro (si falla, el cobro completo se deshace);
+ * sin `tx`, nunca bloquea el cobro: si falla solo se registra en el log.
  */
-export async function recordSales(input: {
+export async function recordSales(input: SalesInput, tx?: Tx) {
+  if (tx) return writeSales(tx, input);
+  try {
+    await writeSales(prisma, input);
+  } catch (error) {
+    console.error("No se pudo registrar la venta para reportes", input.paymentId, error);
+  }
+}
+
+interface SalesInput {
   paymentId: number;
   orderId: number;
   items: SoldItem[];
   lines: InvoiceLine[]; // mismas posiciones que items (de buildInvoiceLines), ya con el descuento aplicado
   discounts?: number[]; // descuento (con ISV) de cada línea, mismas posiciones
-}) {
-  try {
-    const order = await prisma.order.findUnique({
-      where: { id: input.orderId },
-      include: { table: true, user: true },
-    });
-    const ids = new Set<number>();
-    for (const i of input.items) {
-      ids.add(i.productId);
-      i.parts?.forEach((p) => ids.add(p.productId));
-    }
-    const [costs, products] = await Promise.all([
-      unitCosts([...ids]),
-      prisma.product.findMany({ where: { id: { in: [...ids] } }, include: { category: true } }),
-    ]);
-    const byId = new Map(products.map((p) => [p.id, p]));
+}
 
-    await prisma.saleLine.createMany({
-      data: input.items.map((item, idx) => {
-        const line = input.lines[idx];
-        const product = byId.get(item.productId);
-        const unitCost =
-          (costs.get(item.productId) ?? 0) +
-          (item.parts ?? []).reduce((s, p) => s + (costs.get(p.productId) ?? 0) * p.quantity, 0);
-        const net = round2(netOf(line));
-        return {
-          paymentId: input.paymentId,
-          orderId: input.orderId,
-          productId: item.productId,
-          name: item.name,
-          categoryName: product?.category.name ?? "Sin categoría",
-          isCombo: product?.isCombo ?? false,
-          quantity: item.quantity,
-          unitPrice: item.price,
-          total: line.total,
-          net,
-          tax: round2(line.total - net),
-          cost: round2(unitCost * item.quantity),
-          discount: round2(input.discounts?.[idx] ?? 0),
-          waiterName: order?.user?.name ?? null,
-          channel: order?.table.number === 0 ? "LLEVAR" : "MESA",
-        };
-      }),
-    });
-  } catch (error) {
-    console.error("No se pudo registrar la venta para reportes", input.paymentId, error);
+async function writeSales(db: Tx, input: SalesInput) {
+  const order = await db.order.findUnique({
+    where: { id: input.orderId },
+    include: { table: true, user: true },
+  });
+  const ids = new Set<number>();
+  for (const i of input.items) {
+    ids.add(i.productId);
+    i.parts?.forEach((p) => ids.add(p.productId));
   }
+  const [costs, products] = await Promise.all([
+    unitCosts([...ids], db),
+    db.product.findMany({ where: { id: { in: [...ids] } }, include: { category: true } }),
+  ]);
+  const byId = new Map(products.map((p) => [p.id, p]));
+
+  await db.saleLine.createMany({
+    data: input.items.map((item, idx) => {
+      const line = input.lines[idx];
+      const product = byId.get(item.productId);
+      const unitCost =
+        (costs.get(item.productId) ?? 0) +
+        (item.parts ?? []).reduce((s, p) => s + (costs.get(p.productId) ?? 0) * p.quantity, 0);
+      const net = round2(netOf(line));
+      return {
+        paymentId: input.paymentId,
+        orderId: input.orderId,
+        productId: item.productId,
+        name: item.name,
+        categoryName: product?.category.name ?? "Sin categoría",
+        isCombo: product?.isCombo ?? false,
+        quantity: item.quantity,
+        unitPrice: item.price,
+        total: line.total,
+        net,
+        tax: round2(line.total - net),
+        cost: round2(unitCost * item.quantity),
+        discount: round2(input.discounts?.[idx] ?? 0),
+        waiterName: order?.user?.name ?? null,
+        channel: order?.table.number === 0 ? "LLEVAR" : "MESA",
+      };
+    }),
+  });
 }

@@ -1,47 +1,58 @@
 import prisma from "@/lib/prisma";
+import type { Tx } from "@/lib/ops/db";
 
 /**
  * Descuenta del inventario los insumos de lo que se acaba de cobrar, según la receta de cada producto.
- * Los productos sin receta no se controlan. Nunca bloquea un cobro: si algo falla, solo se registra en el log.
- * El stock puede quedar negativo; eso indica que hace falta un conteo o registrar una compra.
+ * Los productos sin receta no se controlan. El stock puede quedar negativo; eso indica que hace falta
+ * un conteo o registrar una compra.
+ * Con `tx` corre dentro de la transacción del cobro (si falla, el cobro completo se deshace);
+ * sin `tx`, nunca bloquea: si algo falla solo se registra en el log.
  */
-export async function consumeForSale(orderId: number, lines: { productId: number; quantity: number }[], note: string) {
+export async function consumeForSale(
+  orderId: number,
+  lines: { productId: number; quantity: number }[],
+  note: string,
+  tx?: Tx
+) {
+  if (tx) return consume(tx, orderId, lines, note);
   try {
-    const productIds = [...new Set(lines.filter((l) => l.quantity > 0).map((l) => l.productId))];
-    if (productIds.length === 0) return;
-    const recipe = await prisma.recipeItem.findMany({ where: { productId: { in: productIds } } });
-    if (recipe.length === 0) return;
-
-    const need = new Map<number, number>();
-    for (const line of lines) {
-      for (const r of recipe) {
-        if (r.productId !== line.productId) continue;
-        need.set(r.ingredientId, (need.get(r.ingredientId) ?? 0) + r.quantity * line.quantity);
-      }
-    }
-
-    await prisma.$transaction(async (tx) => {
-      for (const [ingredientId, qty] of need) {
-        if (qty <= 0) continue;
-        const ing = await tx.ingredient.update({
-          where: { id: ingredientId },
-          data: { stock: { decrement: qty } },
-        });
-        await tx.stockMovement.create({
-          data: {
-            ingredientId,
-            type: "SALE",
-            quantity: -qty,
-            stockAfter: ing.stock,
-            unitCost: ing.cost,
-            orderId,
-            note,
-          },
-        });
-      }
-    });
+    await prisma.$transaction((t) => consume(t, orderId, lines, note));
   } catch (error) {
     console.error("No se pudo descontar inventario de la venta", orderId, error);
+  }
+}
+
+async function consume(tx: Tx, orderId: number, lines: { productId: number; quantity: number }[], note: string) {
+  const productIds = [...new Set(lines.filter((l) => l.quantity > 0).map((l) => l.productId))];
+  if (productIds.length === 0) return;
+  const recipe = await tx.recipeItem.findMany({ where: { productId: { in: productIds } } });
+  if (recipe.length === 0) return;
+
+  const need = new Map<number, number>();
+  for (const line of lines) {
+    for (const r of recipe) {
+      if (r.productId !== line.productId) continue;
+      need.set(r.ingredientId, (need.get(r.ingredientId) ?? 0) + r.quantity * line.quantity);
+    }
+  }
+
+  for (const [ingredientId, qty] of need) {
+    if (qty <= 0) continue;
+    const ing = await tx.ingredient.update({
+      where: { id: ingredientId },
+      data: { stock: { decrement: qty } },
+    });
+    await tx.stockMovement.create({
+      data: {
+        ingredientId,
+        type: "SALE",
+        quantity: -qty,
+        stockAfter: ing.stock,
+        unitCost: ing.cost,
+        orderId,
+        note,
+      },
+    });
   }
 }
 

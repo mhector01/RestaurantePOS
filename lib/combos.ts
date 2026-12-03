@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import type { Tx } from "@/lib/ops/db";
 
 export type ComboSelection = Record<number, number>; // slotId → optionId
 
@@ -9,8 +10,8 @@ export interface ResolvedPart {
 }
 
 /** Carga un combo con sus partes y opciones, en orden. */
-export function loadCombo(productId: number) {
-  return prisma.product.findUnique({
+export function loadCombo(productId: number, db: Tx = prisma) {
+  return db.product.findUnique({
     where: { id: productId },
     include: {
       comboSlots: {
