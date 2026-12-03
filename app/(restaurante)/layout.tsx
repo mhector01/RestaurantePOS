@@ -7,6 +7,7 @@ import { TenantNotice } from "@/components/TenantNotice";
 import { billingOf, getPlatformSettings } from "@/lib/billing";
 import { rootPrisma } from "@/lib/prisma-base";
 import { canPayByCard, cardQuotes } from "@/lib/card-checkout";
+import { OfflineAgent } from "@/components/offline/OfflineAgent";
 import "../globals.css";
 
 const geistSans = Geist({
@@ -67,7 +68,11 @@ export default async function RootLayout({
             cardPayment={cardPayment}
           />
         ) : (
-          <BusinessProvider value={business}>{children}</BusinessProvider>
+          <BusinessProvider value={business}>
+            {children}
+            {/* Aparatos sin conexión (fase 2). En un navegador que no es aparato no hace nada. */}
+            <OfflineAgent enabled={restaurant?.offlineMode ?? false} />
+          </BusinessProvider>
         )}
         <Toaster position="top-center" richColors closeButton duration={2500} />
       </body>
