@@ -66,7 +66,9 @@ export interface ResolvedDiscount {
  */
 export async function resolveDiscount(
   input: DiscountInput,
-  lines: { key: number; name: string; total: number }[]
+  lines: { key: number; name: string; total: number }[],
+  /** Cobro de un aparato sin conexión: el encargado ya puso su PIN allá; aquí llega su nombre. */
+  opts?: { preAuthorizedBy: string | null }
 ): Promise<{ error: string } | ResolvedDiscount> {
   const kinds = ["PERCENT", "AMOUNT", "COURTESY", "SENIOR"];
   if (!kinds.includes(input.kind) || !["ORDER", "ITEM"].includes(input.scope)) return { error: "Descuento no válido" };
@@ -87,7 +89,10 @@ export async function resolveDiscount(
   }
 
   let authorizedBy: string | null = null;
-  if (needsAuthorization(input.kind, alloc.effectivePercent, rules)) {
+  if (needsAuthorization(input.kind, alloc.effectivePercent, rules) && opts) {
+    authorizedBy = clean(opts.preAuthorizedBy, 100) || null;
+    if (!authorizedBy) return { error: "El descuento necesitaba la autorización de un encargado." };
+  } else if (needsAuthorization(input.kind, alloc.effectivePercent, rules)) {
     if (!input.managerPin) {
       return {
         error:

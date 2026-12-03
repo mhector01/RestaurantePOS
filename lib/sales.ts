@@ -45,6 +45,7 @@ interface SalesInput {
   items: SoldItem[];
   lines: InvoiceLine[]; // mismas posiciones que items (de buildInvoiceLines), ya con el descuento aplicado
   discounts?: number[]; // descuento (con ISV) de cada línea, mismas posiciones
+  at?: Date; // Fecha de la venta (cobros hechos sin conexión); por defecto, ahora
 }
 
 async function writeSales(db: Tx, input: SalesInput) {
@@ -87,6 +88,7 @@ async function writeSales(db: Tx, input: SalesInput) {
         discount: round2(input.discounts?.[idx] ?? 0),
         waiterName: order?.user?.name ?? null,
         channel: order?.table.number === 0 ? "LLEVAR" : "MESA",
+        ...(input.at ? { createdAt: input.at } : {}),
       };
     }),
   });

@@ -1,7 +1,7 @@
 import prisma from "@/lib/prisma";
 import { currentRestaurantId } from "@/lib/tenant";
-import type { Prisma } from "@prisma/client";
-import type { Tx } from "@/lib/ops/db";
+import type { InvoiceRange, Prisma } from "@prisma/client";
+import { OpError, type Tx } from "@/lib/ops/db";
 import {
   computeTotals,
   formatInvoiceNumber,
@@ -148,6 +148,11 @@ export async function issueInvoice(input: {
   discountNet?: number;
   /** Propina voluntaria aceptada: se guarda con la factura e imprime aparte, fuera de los importes. */
   tip?: number;
+  /**
+   * Factura que un aparato ya emitió sin conexión con un número de su bloque: se guarda con ese
+   * número (no se toma del rango) y con la fecha en que se emitió.
+   */
+  offline?: { blockId: number; sequence: number; deviceId: number; at: Date };
 }, tx?: Tx): Promise<{ invoice: InvoiceView | null; warning?: string }> {
   const settings = await getFiscalSettings(tx);
   if (!settings.enabled) return { invoice: null };
@@ -158,19 +163,41 @@ export async function issueInvoice(input: {
 
   const restaurantId = await currentRestaurantId();
   const emit = async (tx: Tx) => {
-    // SQL directo: el filtro automático no aplica aquí, por eso va el restaurante a mano
-    const rows = await tx.$queryRaw<{ id: number }[]>`
-      SELECT id FROM "InvoiceRange"
-      WHERE "restaurantId" = ${restaurantId} AND active = true AND "nextNumber" <= "rangeTo" AND deadline >= ${startOfToday()}
-      ORDER BY id ASC
-      LIMIT 1
-      FOR UPDATE`;
-    if (rows.length === 0) return null;
-    const range = await tx.invoiceRange.update({
-      where: { id: rows[0].id },
-      data: { nextNumber: { increment: 1 } },
-    });
-    const sequence = range.nextNumber - 1;
+    const offline = input.offline;
+    let range: InvoiceRange;
+    let sequence: number;
+    if (offline) {
+      // Número del bloque del aparato. SQL directo: va el restaurante a mano.
+      const locked = await tx.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "InvoiceBlock" WHERE id = ${offline.blockId} AND "restaurantId" = ${restaurantId} FOR UPDATE`;
+      if (locked.length === 0) throw new OpError("El bloque de facturas no existe.");
+      const block = await tx.invoiceBlock.findUniqueOrThrow({ where: { id: offline.blockId }, include: { range: true } });
+      if (block.deviceId !== offline.deviceId) throw new OpError("Ese bloque de facturas es de otro aparato.");
+      if (offline.sequence < block.fromNumber || offline.sequence > block.toNumber) {
+        throw new OpError("El número de factura no está dentro del bloque del aparato.");
+      }
+      range = block.range;
+      sequence = offline.sequence;
+      const lastUsed = Math.max(block.lastUsed ?? 0, sequence);
+      await tx.invoiceBlock.update({
+        where: { id: block.id },
+        data: { lastUsed, ...(lastUsed >= block.toNumber && block.status === "ACTIVE" ? { status: "EXHAUSTED" } : {}) },
+      });
+    } else {
+      // SQL directo: el filtro automático no aplica aquí, por eso va el restaurante a mano
+      const rows = await tx.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "InvoiceRange"
+        WHERE "restaurantId" = ${restaurantId} AND active = true AND "nextNumber" <= "rangeTo" AND deadline >= ${startOfToday()}
+        ORDER BY id ASC
+        LIMIT 1
+        FOR UPDATE`;
+      if (rows.length === 0) return null;
+      range = await tx.invoiceRange.update({
+        where: { id: rows[0].id },
+        data: { nextNumber: { increment: 1 } },
+      });
+      sequence = range.nextNumber - 1;
+    }
     const issuer: InvoiceIssuer = {
       legalName: settings.legalName,
       tradeName: settings.tradeName,
@@ -205,6 +232,9 @@ export async function issueInvoice(input: {
         method: input.method,
         lines: input.lines as unknown as Prisma.InputJsonValue,
         issuer: issuer as unknown as Prisma.InputJsonValue,
+        ...(offline
+          ? { offline: true, blockId: offline.blockId, deviceId: offline.deviceId, createdAt: offline.at, syncedAt: new Date() }
+          : {}),
       },
     });
     if (input.replaces) {
