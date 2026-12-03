@@ -11,16 +11,15 @@ import { deleteImage } from "@/lib/uploads";
 import { currentRestaurantId } from "@/lib/tenant";
 import { WAITER_COOKIE, signWaiterId, verifiedWaiterId } from "@/lib/waiter-session";
 import { PIN_LIMIT, blockedMinutes, clearFailures, registerFailure } from "@/lib/rate-limit";
-import { consumeForSale } from "@/lib/stock";
 import { currentPinHash, pinWhere } from "@/lib/pin";
-import { expandSoldLines, loadCombo, partsLabel, resolveCombo, type ComboSelection } from "@/lib/combos";
-import { buildInvoiceLines, issueInvoice, type SoldItem } from "@/lib/invoicing";
-import { normalizeRtn, normalizeTaxRate } from "@/lib/fiscal";
-import { recordSales } from "@/lib/sales";
-import { applyDiscountToLines } from "@/lib/fiscal";
-import { resolveDiscount, tipRules, type ResolvedDiscount } from "@/lib/discount-server";
-import { computeTip, type TipInput } from "@/lib/tips";
+import type { ComboSelection } from "@/lib/combos";
+import { normalizeTaxRate } from "@/lib/fiscal";
+import type { TipInput } from "@/lib/tips";
 import type { DiscountInput } from "@/lib/discounts";
+import { OpError, runOp, type OpContext } from "@/lib/ops/db";
+import * as kitchen from "@/lib/ops/kitchen";
+import * as order from "@/lib/ops/order";
+import { charge, type ChargeInput, type InvoiceCustomer, type PayExtra } from "@/lib/ops/charge";
 
 /** Las acciones del panel se pueden invocar directo por HTTP, así que validamos la sesión aquí también. */
 /** Cookie "Secure" solo si la petición llegó por HTTPS (detrás del proxy de Coolify se ve en x-forwarded-proto). */
@@ -39,49 +38,17 @@ function refreshTable(mesaId: number) {
 }
 
 // ---------------------------------------------------------------------------
-// COCINA: lo pendiente por preparar se lleva aparte de la cuenta
+// La lógica de comanda, cocina y cobro vive en lib/ops y corre en una transacción por operación.
+// Aquí solo se lee la sesión del mesero, se llama a la operación y se refrescan las pantallas.
 // ---------------------------------------------------------------------------
 
-/** Manda unidades de un producto a la cocina (si su categoría va a cocina). */
-async function kitchenAdd(orderId: number, productId: number, qty = 1) {
-  const product = await prisma.product.findUnique({ where: { id: productId }, include: { category: true } });
-  if (!product?.category.kitchen) return;
-  const pending = await prisma.kitchenItem.findFirst({ where: { orderId, productId, status: "PENDING" } });
-  if (pending) {
-    await prisma.kitchenItem.update({ where: { id: pending.id }, data: { quantity: { increment: qty } } });
-  } else {
-    await prisma.kitchenItem.create({ data: { orderId, productId, quantity: qty } });
-  }
-}
-
-/** Cancela unidades que la cocina aún no ha preparado. */
-async function kitchenRemove(orderId: number, productId: number, qty: number) {
-  const pending = await prisma.kitchenItem.findFirst({ where: { orderId, productId, status: "PENDING" } });
-  if (!pending) return;
-  if (pending.quantity > qty) {
-    await prisma.kitchenItem.update({ where: { id: pending.id }, data: { quantity: pending.quantity - qty } });
-  } else {
-    await prisma.kitchenItem.delete({ where: { id: pending.id } });
-  }
-}
-
-type KitchenLine = { productId: number; parts?: { productId: number; quantity: number }[] };
-
-/** Manda a cocina una línea: si es combo, van sus partes (lo que hay que cocinar), no el combo. */
-async function kitchenAddLine(orderId: number, item: KitchenLine, qty = 1) {
-  if (item.parts && item.parts.length > 0) {
-    for (const p of item.parts) await kitchenAdd(orderId, p.productId, p.quantity * qty);
-  } else {
-    await kitchenAdd(orderId, item.productId, qty);
-  }
-}
-
-async function kitchenRemoveLine(orderId: number, item: KitchenLine, qty = 1) {
-  if (item.parts && item.parts.length > 0) {
-    for (const p of item.parts) await kitchenRemove(orderId, p.productId, p.quantity * qty);
-  } else {
-    await kitchenRemove(orderId, item.productId, qty);
-  }
+/** Mesero de esta sesión (cookie firmada). */
+async function waiterContext(withName = false): Promise<OpContext> {
+  const id = verifiedWaiterId((await cookies()).get(WAITER_COOKIE)?.value);
+  const waiterId = id ? Number(id) : null;
+  if (!withName || !waiterId) return { waiterId, waiterName: null };
+  const user = await prisma.user.findUnique({ where: { id: waiterId }, select: { name: true } });
+  return { waiterId, waiterName: user?.name ?? null };
 }
 
 function refreshKitchen() {
@@ -90,63 +57,32 @@ function refreshKitchen() {
   revalidatePath("/mesa/[id]", "page");
 }
 
+// ---------------------------------------------------------------------------
+// COCINA
+// ---------------------------------------------------------------------------
+
 /** La cocina marca un plato como listo. */
 export async function markKitchenItemReady(id: number) {
-  await prisma.kitchenItem.updateMany({ where: { id, status: "PENDING" }, data: { status: "READY", readyAt: new Date() } });
+  await runOp((tx) => kitchen.markItemReady(tx, id));
   refreshKitchen();
 }
 
 /** La cocina marca todo lo pendiente de una comanda como listo. */
 export async function markKitchenOrderReady(orderId: number) {
-  await prisma.kitchenItem.updateMany({
-    where: { orderId, status: "PENDING" },
-    data: { status: "READY", readyAt: new Date() },
-  });
+  await runOp((tx) => kitchen.markOrderReady(tx, orderId));
   refreshKitchen();
 }
 
 /** Deshace un "listo" marcado por error. */
 export async function undoKitchenItem(id: number) {
-  const item = await prisma.kitchenItem.findUnique({ where: { id } });
-  if (!item || item.status !== "READY") return;
-  const pending = await prisma.kitchenItem.findFirst({
-    where: { orderId: item.orderId, productId: item.productId, status: "PENDING" },
-  });
-  if (pending) {
-    // Si mientras tanto pidieron más del mismo producto, se juntan en una sola línea.
-    await prisma.kitchenItem.update({ where: { id: pending.id }, data: { quantity: { increment: item.quantity } } });
-    await prisma.kitchenItem.delete({ where: { id } });
-  } else {
-    await prisma.kitchenItem.update({ where: { id }, data: { status: "PENDING", readyAt: null } });
-  }
+  await runOp((tx) => kitchen.undoItem(tx, id));
   refreshKitchen();
 }
 
 /** El mesero confirma que ya llevó a la mesa lo que estaba listo. */
 export async function markTableServed(tableId: number) {
-  await prisma.kitchenItem.updateMany({
-    where: { status: "READY", order: { tableId } },
-    data: { status: "SERVED" },
-  });
+  await runOp((tx) => kitchen.markTableServed(tx, tableId));
   refreshKitchen();
-}
-
-/**
- * Cierra una orden que se quedó sin productos.
- * Si ya tenía abonos no se puede borrar (hay dinero registrado), así que se marca como pagada.
- */
-async function settleEmptyOrder(orderId: number, mesaId: number) {
-  const payments = await prisma.payment.count({ where: { orderId } });
-  // Un pedido para llevar sin productos se conserva (tiene el nombre del cliente);
-  // solo se elimina al cancelarlo de forma explícita.
-  const table = await prisma.table.findUnique({ where: { id: mesaId } });
-  if (table?.number === 0 && payments === 0) return;
-  if (payments > 0) {
-    await prisma.order.update({ where: { id: orderId }, data: { status: "PAID" } });
-  } else {
-    await prisma.order.delete({ where: { id: orderId } });
-  }
-  await prisma.table.update({ where: { id: mesaId }, data: { status: "FREE" } });
 }
 
 // ---------------------------------------------------------------------------
@@ -163,106 +99,34 @@ export async function addProductToOrder(
   orderId?: number,
   selection?: ComboSelection
 ) {
-  const cookieStore = await cookies();
-  const waiterId = verifiedWaiterId(cookieStore.get(WAITER_COOKIE)?.value);
-
-  const product = await loadCombo(productId);
-  if (!product) return { error: "Producto no encontrado" };
-
-  // Combos: se valida lo elegido; el precio suma los recargos de las opciones
-  let parts: { productId: number; quantity: number; slotName: string }[] = [];
-  let price = product.price;
-  let variant = "";
-  if (product.isCombo) {
-    const resolved = resolveCombo(product, selection);
-    if ("error" in resolved) return { error: resolved.error };
-    parts = resolved.parts;
-    price = product.price + resolved.extra;
-    variant = resolved.variant;
-  }
-
-  // Para llevar: cada pedido es independiente, así que se agrega a ese pedido en particular.
-  let order = orderId
-    ? await prisma.order.findFirst({ where: { id: orderId, tableId, status: "OPEN" } })
-    : await prisma.order.findFirst({ where: { tableId, status: "OPEN" } });
-  if (orderId && !order) return { error: "Este pedido ya fue cerrado." };
-  if (!order) {
-    order = await prisma.order.create({
-      data: { tableId, userId: waiterId ? parseInt(waiterId) : null },
-    });
-  }
-
-  const existing = await prisma.orderItem.findFirst({
-    where: { orderId: order.id, productId, price, variant },
-  });
-
-  if (existing) {
-    await prisma.orderItem.update({
-      where: { id: existing.id },
-      data: { quantity: existing.quantity + 1 },
-    });
-  } else {
-    await prisma.orderItem.create({
-      data: { orderId: order.id, productId, price, variant, parts: { create: parts } },
-    });
-  }
-
-  await kitchenAddLine(order.id, { productId, parts });
-  await prisma.table.update({ where: { id: tableId }, data: { status: "OCCUPIED" } });
+  const ctx = await waiterContext();
+  const res = await runOp((tx) => order.addItem(tx, ctx, { tableId, productId, orderId, selection }));
+  if ("error" in res) return { error: res.error };
   refreshTable(tableId);
   return { success: true };
 }
 
 /** Suma una unidad a una línea existente de la comanda. */
 export async function incrementOrderItem(orderItemId: number, mesaId: number) {
-  const item = await prisma.orderItem.update({
-    where: { id: orderItemId },
-    data: { quantity: { increment: 1 } },
-    include: { parts: true },
-  });
-  await kitchenAddLine(item.orderId, item);
+  await runOp((tx) => order.incrementItem(tx, orderItemId, mesaId));
   refreshTable(mesaId);
 }
 
 /** Resta una unidad de un producto. Si llega a cero, quita la línea. */
 export async function removeProductFromOrder(orderItemId: number, mesaId: number) {
-  const item = await prisma.orderItem.findUnique({ where: { id: orderItemId }, include: { parts: true } });
-  if (!item) return;
-
-  if (item.quantity > 1) {
-    await prisma.orderItem.update({
-      where: { id: orderItemId },
-      data: { quantity: item.quantity - 1 },
-    });
-  } else {
-    await prisma.orderItem.delete({ where: { id: orderItemId } });
-  }
-  await kitchenRemoveLine(item.orderId, item, 1);
-
-  const remaining = await prisma.orderItem.count({ where: { orderId: item.orderId } });
-  if (remaining === 0) await settleEmptyOrder(item.orderId, mesaId);
-
+  await runOp((tx) => order.removeOne(tx, orderItemId, mesaId));
   refreshTable(mesaId);
 }
 
 /** Quita una línea completa de la comanda (todas sus unidades). */
 export async function deleteOrderItem(orderItemId: number, mesaId: number) {
-  const item = await prisma.orderItem.findUnique({ where: { id: orderItemId }, include: { parts: true } });
-  if (!item) return;
-  await prisma.orderItem.delete({ where: { id: orderItemId } });
-  await kitchenRemoveLine(item.orderId, item, item.quantity);
-
-  const remaining = await prisma.orderItem.count({ where: { orderId: item.orderId } });
-  if (remaining === 0) await settleEmptyOrder(item.orderId, mesaId);
-
+  await runOp((tx) => order.deleteLine(tx, orderItemId, mesaId));
   refreshTable(mesaId);
 }
 
 /** Vacía la comanda completa y libera la mesa. */
 export async function clearOrder(orderId: number, mesaId: number) {
-  await prisma.orderItem.deleteMany({ where: { orderId } });
-  await prisma.kitchenItem.deleteMany({ where: { orderId, status: "PENDING" } });
-  await settleEmptyOrder(orderId, mesaId);
+  await runOp((tx) => order.clearOrder(tx, orderId, mesaId));
   refreshTable(mesaId);
 }
 
@@ -270,87 +134,38 @@ export async function clearOrder(orderId: number, mesaId: number) {
 // NOMBRE DE REFERENCIA Y PEDIDOS PARA LLEVAR
 // ---------------------------------------------------------------------------
 
-function cleanName(name: string) {
-  return name.replace(/\s+/g, " ").trim().slice(0, 40);
-}
-function cleanPhone(phone?: string | null) {
-  const p = (phone ?? "").replace(/[^\d+\-\s]/g, "").trim().slice(0, 20);
-  return p || null;
-}
-
 /**
  * Pone o cambia el nombre de referencia de la cuenta de una mesa.
  * Si la mesa aún no tiene cuenta abierta, la crea (vacía) para guardar el nombre.
  */
 export async function setOrderName(tableId: number, orderId: number | null, name: string, phone?: string | null) {
-  const table = await prisma.table.findUnique({ where: { id: tableId } });
-  if (!table) return { success: false, error: "La mesa no existe." };
-  const clean = cleanName(name);
-  if (table.number === 0 && clean.length < 2) {
-    return { success: false, error: "Los pedidos para llevar necesitan el nombre del cliente." };
-  }
-
-  let id = orderId;
-  if (id) {
-    await prisma.order.update({
-      where: { id },
-      data: { name: clean || null, ...(phone !== undefined ? { phone: cleanPhone(phone) } : {}) },
-    });
-  } else {
-    const existing = await prisma.order.findFirst({ where: { tableId, status: "OPEN" } });
-    if (existing) {
-      await prisma.order.update({ where: { id: existing.id }, data: { name: clean || null } });
-      id = existing.id;
-    } else if (clean) {
-      const cookieStore = await cookies();
-      const waiterId = verifiedWaiterId(cookieStore.get(WAITER_COOKIE)?.value);
-      const created = await prisma.order.create({
-        data: { tableId, name: clean, userId: waiterId ? parseInt(waiterId) : null },
-      });
-      id = created.id;
-    }
-  }
+  const ctx = await waiterContext();
+  const res = await runOp((tx) => order.setName(tx, ctx, { tableId, orderId, name, phone }));
+  if (!res.success) return { success: false, error: res.error };
   refreshTable(tableId);
-  return { success: true, orderId: id };
-}
-
-async function counterTable() {
-  return (
-    (await prisma.table.findFirst({ where: { number: 0 } })) ??
-    (await prisma.table.create({ data: { number: 0 } }))
-  );
+  return { success: true, orderId: res.orderId };
 }
 
 /** Abre un pedido para llevar. El nombre del cliente es obligatorio para poder entregarlo. */
 export async function createTakeoutOrder(name: string, phone?: string | null) {
-  const clean = cleanName(name);
-  if (clean.length < 2) return { success: false, error: "Escribe el nombre del cliente." };
-  const cookieStore = await cookies();
-  const waiterId = verifiedWaiterId(cookieStore.get(WAITER_COOKIE)?.value);
-  const counter = await counterTable();
-  const order = await prisma.order.create({
-    data: { tableId: counter.id, name: clean, phone: cleanPhone(phone), userId: waiterId ? parseInt(waiterId) : null },
-  });
-  refreshTable(counter.id);
-  return { success: true, orderId: order.id };
+  const ctx = await waiterContext();
+  const res = await runOp((tx) => order.createTakeout(tx, ctx, { name, phone }));
+  if (!res.success) return { success: false, error: res.error };
+  refreshTable(res.tableId);
+  return { success: true, orderId: res.orderId };
 }
 
 /** Cancela un pedido para llevar que aún no se ha cobrado. */
 export async function cancelTakeoutOrder(orderId: number) {
-  const order = await prisma.order.findUnique({ where: { id: orderId }, include: { payments: true, table: true } });
-  if (!order) return { success: true };
-  if (order.payments.length > 0) {
-    return { success: false, error: "El pedido ya tiene pagos registrados; no se puede cancelar." };
-  }
-  await prisma.orderItem.deleteMany({ where: { orderId } });
-  await prisma.order.delete({ where: { id: orderId } }); // también borra lo que estaba en cocina
-  refreshTable(order.tableId);
+  const res = await runOp((tx) => order.cancelTakeout(tx, orderId));
+  if (!res.success) return { success: false, error: res.error };
+  if (res.tableId) refreshTable(res.tableId);
   return { success: true };
 }
 
 /** Marca como entregado (servido) lo que estaba listo de un pedido concreto. */
 export async function markOrderServed(orderId: number) {
-  await prisma.kitchenItem.updateMany({ where: { orderId, status: "READY" }, data: { status: "SERVED" } });
+  await runOp((tx) => kitchen.markOrderServed(tx, orderId));
   refreshKitchen();
   revalidatePath("/llevar", "layout");
 }
@@ -359,175 +174,18 @@ export async function markOrderServed(orderId: number) {
 // COBROS
 // ---------------------------------------------------------------------------
 
-/** Texto que acompaña la salida de inventario por venta: "Mesa 4" o "Para llevar · Juan". */
-function saleNote(order: { id: number; name: string | null; table: { number: number } }) {
-  if (order.table.number === 0) return `Para llevar · ${order.name ?? `#${order.id}`}`;
-  return `Mesa ${order.table.number}${order.name ? ` · ${order.name}` : ""}`;
-}
-
-/** Datos del cliente para la factura (RTN opcional; sin él va a "Consumidor final"). */
-export type InvoiceCustomer = { name?: string; rtn?: string } | undefined;
-
-function cleanCustomer(customer: InvoiceCustomer) {
-  if (!customer) return undefined;
-  const rtnRaw = (customer.rtn ?? "").trim();
-  const rtn = rtnRaw ? normalizeRtn(rtnRaw) : null;
-  if (rtnRaw && !rtn) throw new Error("RTN inválido");
-  const name = (customer.name ?? "").replace(/\s+/g, " ").trim().slice(0, 100);
-  return { rtn, name: name || undefined };
-}
-
-/** Línea de la cuenta que se cobra en este pago. */
-interface Charged {
-  itemId: number;
-  productId: number;
-  name: string;
-  quantity: number;
-  price: number;
-  parts: { productId: number; quantity: number; product: { name: string } }[];
-}
-
-/** Nombre del mesero de esta sesión (para saber quién aplicó un descuento). */
-async function currentWaiterName() {
-  const id = verifiedWaiterId((await cookies()).get(WAITER_COOKIE)?.value);
-  if (!id) return null;
-  return (await prisma.user.findUnique({ where: { id: Number(id) }, select: { name: true } }))?.name ?? null;
-}
-
-/**
- * Cobra un pago (cuenta completa o una parte), con descuento opcional.
- * Primero se calcula y se valida todo (incluido el PIN del encargado); solo si todo está bien
- * se toca la cuenta, se registra el pago, se descuenta el inventario y se emite la factura.
- */
-export interface PayExtra {
-  /** Pago mixto: lo que no va en efectivo (consumo + propina). */
-  cardAmount?: number | null;
-  /** Pago mixto: la otra forma de pago (CARD o TRANSFER). */
-  mixedWith?: string | null;
-  /** Transferencia: número o referencia del comprobante. */
-  reference?: string | null;
-}
-
-async function chargePayment(input: {
-  orderId: number;
-  mesaId: number;
-  method: string;
-  /** Pago mixto (lo que no va en efectivo y con qué) o referencia de la transferencia. */
-  extra?: PayExtra | null;
-  customer?: InvoiceCustomer;
-  discount?: DiscountInput | null;
-  /** Propina voluntaria que aceptó el cliente (null = no quiso). */
-  tip?: TipInput | null;
-  charged: Charged[];
-  /** Aplica el cambio en la cuenta (borrar o reducir líneas). */
-  consume: () => Promise<void>;
-  /** Cuenta completa: las líneas se conservan en el pedido pagado y la mesa queda libre. */
-  full?: boolean;
-}) {
-  const invoiceCustomer = cleanCustomer(input.customer);
-  const soldItems: SoldItem[] = input.charged.map((c) => ({
-    productId: c.productId,
-    name: c.name,
-    quantity: c.quantity,
-    price: c.price,
-    detail: partsLabel(c.parts) || null,
-    parts: c.parts,
-  }));
-  const lines = await buildInvoiceLines(soldItems);
-
-  let resolved: ResolvedDiscount | null = null;
-  if (input.discount) {
-    const r = await resolveDiscount(
-      input.discount,
-      lines.map((l, i) => ({ key: input.charged[i].itemId, name: input.charged[i].name, total: l.total }))
-    );
-    if ("error" in r) return { error: r.error };
-    resolved = r;
+/** Corre el cobro completo en una transacción. Un error de validación vuelve como { error }. */
+async function chargeAndRefresh(input: ChargeInput) {
+  const ctx = await waiterContext(true);
+  try {
+    const res = await runOp((tx) => charge(tx, ctx, input));
+    refreshTable(input.mesaId);
+    revalidatePath("/admin", "layout");
+    return res;
+  } catch (e) {
+    if (e instanceof OpError) return { error: e.message };
+    throw e;
   }
-  const applied = resolved
-    ? applyDiscountToLines(lines, resolved.perLine, resolved.record.label)
-    : { discounted: lines, invoiceLines: lines, net: 0, gross: 0 };
-  const gross = lines.reduce((s, l) => s + l.total, 0);
-  const amount = Math.round((gross - applied.gross) * 100) / 100;
-  // La propina va aparte: no es venta, no lleva ISV y no entra a los importes de la factura
-  const tip = (await tipRules()).enabled ? computeTip(amount, input.tip) : 0;
-
-  const method = ["CARD", "TRANSFER", "MIXED"].includes(input.method) ? input.method : "CASH";
-  let cardAmount = 0;
-  const mixedWith = method === "MIXED" && input.extra?.mixedWith === "TRANSFER" ? "TRANSFER" : "CARD";
-  if (method === "MIXED") {
-    const paid = Math.round((amount + tip) * 100) / 100;
-    cardAmount = Math.round(Number(input.extra?.cardAmount ?? 0) * 100) / 100;
-    if (!(cardAmount > 0) || cardAmount >= paid) {
-      const what = mixedWith === "TRANSFER" ? "transferencia" : "tarjeta";
-      return { error: `En pago mixto, lo de ${what} debe ser más de 0 y menos de ${paid.toFixed(2)}` };
-    }
-  }
-  // Referencia del comprobante de la transferencia (opcional)
-  const usesTransfer = method === "TRANSFER" || (method === "MIXED" && mixedWith === "TRANSFER");
-  const reference = usesTransfer ? String(input.extra?.reference ?? "").replace(/\s+/g, " ").trim().slice(0, 60) : "";
-
-  await input.consume();
-  const payment = await prisma.payment.create({
-    data: { orderId: input.orderId, amount, discount: applied.gross, tip, method, cardAmount, mixedWith, reference },
-    include: { order: { include: { table: true } } },
-  });
-  if (resolved) {
-    await prisma.paymentDiscount.create({
-      data: { paymentId: payment.id, ...resolved.record, appliedBy: await currentWaiterName() },
-    });
-  }
-
-  await consumeForSale(
-    input.orderId,
-    expandSoldLines(input.charged.map((c) => ({ productId: c.productId, quantity: c.quantity, parts: c.parts }))),
-    saleNote(payment.order)
-  );
-  await recordSales({
-    paymentId: payment.id,
-    orderId: input.orderId,
-    items: soldItems,
-    lines: applied.discounted,
-    discounts: resolved?.perLine,
-  });
-  // Tercera edad sin RTN: la factura sale a nombre del beneficiario
-  const customer =
-    invoiceCustomer ?? (resolved?.record.beneficiaryName ? { name: resolved.record.beneficiaryName } : undefined);
-  const { invoice, warning: invoiceWarning } = await issueInvoice({
-    paymentId: payment.id,
-    orderId: input.orderId,
-    method,
-    lines: applied.invoiceLines,
-    customer,
-    discountNet: applied.net,
-    tip,
-  });
-
-  const remainingItems = input.full ? 0 : await prisma.orderItem.count({ where: { orderId: input.orderId } });
-  if (remainingItems === 0) {
-    await prisma.order.update({ where: { id: input.orderId }, data: { status: "PAID" } });
-    await prisma.table.update({ where: { id: input.mesaId }, data: { status: "FREE" } });
-  }
-  refreshTable(input.mesaId);
-  revalidatePath("/admin", "layout");
-
-  return {
-    ...payment,
-    order: {
-      ...payment.order,
-      items: input.charged.map((c, i) => ({
-        id: c.itemId,
-        quantity: c.quantity,
-        price: c.price,
-        product: { name: c.name },
-        detail: soldItems[i].detail,
-      })),
-    },
-    discountInfo: resolved ? { label: resolved.record.label, amount: applied.gross, subtotal: gross } : null,
-    remainingItems,
-    invoice,
-    invoiceWarning,
-  };
 }
 
 /**
@@ -543,43 +201,7 @@ export async function processProductPayment(
   tip?: TipInput | null,
   extra?: PayExtra | null
 ) {
-  const charged: (Charged & { remaining: number })[] = [];
-  for (const req of itemsToPay) {
-    if (req.quantity <= 0) continue;
-    const item = await prisma.orderItem.findUnique({
-      where: { id: req.id },
-      include: { product: true, parts: { include: { product: true } } },
-    });
-    if (!item || item.orderId !== orderId) continue;
-    const qty = Math.min(req.quantity, item.quantity);
-    charged.push({
-      itemId: item.id,
-      productId: item.productId,
-      name: item.product.name,
-      quantity: qty,
-      price: item.price,
-      parts: item.parts,
-      remaining: item.quantity - qty,
-    });
-  }
-  if (charged.length === 0) return { error: "Selecciona lo que se va a cobrar" };
-
-  return chargePayment({
-    orderId,
-    mesaId,
-    method,
-    extra,
-    customer,
-    discount,
-    tip,
-    charged,
-    consume: async () => {
-      for (const c of charged) {
-        if (c.remaining <= 0) await prisma.orderItem.delete({ where: { id: c.itemId } });
-        else await prisma.orderItem.update({ where: { id: c.itemId }, data: { quantity: c.remaining } });
-      }
-    },
-  });
+  return chargeAndRefresh({ orderId, mesaId, items: itemsToPay, method, customer, discount, tip, extra });
 }
 
 /**
@@ -594,32 +216,7 @@ export async function processFullPayment(
   tip?: TipInput | null,
   extra?: PayExtra | null
 ) {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    include: { items: { include: { product: true, parts: { include: { product: true } } } } },
-  });
-  if (!order || order.items.length === 0) return { error: "La cuenta no tiene productos por cobrar" };
-
-  return chargePayment({
-    orderId,
-    mesaId,
-    method,
-    extra,
-    customer,
-    discount,
-    tip,
-    charged: order.items.map((i) => ({
-      itemId: i.id,
-      productId: i.productId,
-      name: i.product.name,
-      quantity: i.quantity,
-      price: i.price,
-      parts: i.parts,
-    })),
-    // Al cobrar la cuenta completa las líneas se conservan (quedan en el pedido pagado)
-    consume: async () => {},
-    full: true,
-  });
+  return chargeAndRefresh({ orderId, mesaId, items: null, method, customer, discount, tip, extra });
 }
 
 export async function getPaymentTicket(paymentId: number) {
