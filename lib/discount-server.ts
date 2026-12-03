@@ -3,6 +3,7 @@
 import { headers } from "next/headers";
 import prisma from "@/lib/prisma";
 import { getRestaurant } from "@/lib/tenant";
+import { pinWhere } from "@/lib/pin";
 import {
   allocateDiscount,
   discountLabel,
@@ -33,7 +34,7 @@ async function managerByPin(pin: string) {
   const key = `mgr-pin:${h.get("host")}:${h.get("x-forwarded-for")?.split(",")[0]?.trim() || "local"}`;
   const wait = blockedMinutes(key);
   if (wait) return { error: `Demasiados intentos de PIN. Espera ${wait} min.` };
-  const user = /^\d{4}$/.test(pin) ? await prisma.user.findFirst({ where: { pin, role: "ADMIN" } }) : null;
+  const user = /^\d{4}$/.test(pin) ? await prisma.user.findFirst({ where: { ...(await pinWhere(pin)), role: "ADMIN" } }) : null;
   if (!user) {
     registerFailure(key, PIN_LIMIT);
     return { error: "PIN de encargado incorrecto" };

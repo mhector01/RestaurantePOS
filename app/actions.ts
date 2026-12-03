@@ -12,6 +12,7 @@ import { currentRestaurantId } from "@/lib/tenant";
 import { WAITER_COOKIE, signWaiterId, verifiedWaiterId } from "@/lib/waiter-session";
 import { PIN_LIMIT, blockedMinutes, clearFailures, registerFailure } from "@/lib/rate-limit";
 import { consumeForSale } from "@/lib/stock";
+import { currentPinHash, pinWhere } from "@/lib/pin";
 import { expandSoldLines, loadCombo, partsLabel, resolveCombo, type ComboSelection } from "@/lib/combos";
 import { buildInvoiceLines, issueInvoice, type SoldItem } from "@/lib/invoicing";
 import { normalizeRtn, normalizeTaxRate } from "@/lib/fiscal";
@@ -881,16 +882,17 @@ export async function saveUser(id: number | null, name: string, pin: string, man
   await requireAdmin();
   if (!/^\d{4}$/.test(pin)) return { success: false, error: "El PIN debe tener 4 números" };
   const role = manager ? "ADMIN" : "WAITER";
-  const clash = await prisma.user.findFirst({ where: { pin } });
+  const clash = await prisma.user.findFirst({ where: await pinWhere(pin) });
   if (clash && clash.id !== id) {
     return { success: false, error: "Ese PIN ya lo usa otra persona." };
   }
+  const pinHash = await currentPinHash(pin);
   if (id) {
-    await prisma.user.update({ where: { id }, data: { name: name.trim(), pin, role } });
+    await prisma.user.update({ where: { id }, data: { name: name.trim(), pin, pinHash, role } });
   } else {
     const limit = await planLimitProblem("waiters");
     if (limit) return { success: false, error: limit };
-    await prisma.user.create({ data: { name: name.trim(), pin, role } });
+    await prisma.user.create({ data: { name: name.trim(), pin, pinHash, role } });
   }
   revalidatePath("/admin/usuarios");
   return { success: true };
@@ -917,7 +919,7 @@ export async function loginWaiter(pin: string) {
   const key = `pin:${h.get("host")}:${h.get("x-forwarded-for")?.split(",")[0]?.trim() || "local"}`;
   const wait = blockedMinutes(key);
   if (wait) return { error: `Demasiados intentos. Espera ${wait} min.` };
-  const user = /^\d{4}$/.test(pin) ? await prisma.user.findFirst({ where: { pin } }) : null;
+  const user = /^\d{4}$/.test(pin) ? await prisma.user.findFirst({ where: await pinWhere(pin) }) : null;
   if (!user) {
     registerFailure(key, PIN_LIMIT);
     return { error: "PIN incorrecto" };
