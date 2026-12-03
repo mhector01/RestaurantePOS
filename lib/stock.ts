@@ -12,9 +12,10 @@ export async function consumeForSale(
   orderId: number,
   lines: { productId: number; quantity: number }[],
   note: string,
-  tx?: Tx
+  tx?: Tx,
+  at?: Date
 ) {
-  if (tx) return consume(tx, orderId, lines, note);
+  if (tx) return consume(tx, orderId, lines, note, at);
   try {
     await prisma.$transaction((t) => consume(t, orderId, lines, note));
   } catch (error) {
@@ -22,7 +23,7 @@ export async function consumeForSale(
   }
 }
 
-async function consume(tx: Tx, orderId: number, lines: { productId: number; quantity: number }[], note: string) {
+async function consume(tx: Tx, orderId: number, lines: { productId: number; quantity: number }[], note: string, at?: Date) {
   const productIds = [...new Set(lines.filter((l) => l.quantity > 0).map((l) => l.productId))];
   if (productIds.length === 0) return;
   const recipe = await tx.recipeItem.findMany({ where: { productId: { in: productIds } } });
@@ -51,6 +52,7 @@ async function consume(tx: Tx, orderId: number, lines: { productId: number; quan
         unitCost: ing.cost,
         orderId,
         note,
+        ...(at ? { createdAt: at } : {}),
       },
     });
   }

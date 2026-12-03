@@ -37,8 +37,15 @@ export async function settleEmptyOrder(tx: Tx, orderId: number, mesaId: number) 
 export async function addItem(
   tx: Tx,
   ctx: OpContext,
-  input: { tableId: number; productId: number; orderId?: number; selection?: ComboSelection }
-): Promise<{ error: string } | { success: true; orderId: number }> {
+  input: {
+    tableId: number;
+    productId: number;
+    orderId?: number;
+    selection?: ComboSelection;
+    /** Aparato sin conexión: el precio que tenía cuando se pidió (se respeta aunque haya cambiado). */
+    price?: number;
+  }
+): Promise<{ error: string } | { success: true; orderId: number; price: number; listPrice: number }> {
   const { tableId, productId, orderId } = input;
   const product = await loadCombo(productId, tx);
   if (!product) return { error: "Producto no encontrado" };
@@ -54,6 +61,9 @@ export async function addItem(
     price = product.price + resolved.extra;
     variant = resolved.variant;
   }
+
+  const listPrice = price;
+  if (input.price !== undefined && Number.isFinite(input.price) && input.price >= 0) price = Math.round(input.price * 100) / 100;
 
   if (!(await lockTable(tx, tableId))) return { error: "La mesa no existe." };
 
@@ -75,7 +85,7 @@ export async function addItem(
 
   await kitchenAddLine(tx, order.id, { productId, parts });
   await tx.table.update({ where: { id: tableId }, data: { status: "OCCUPIED" } });
-  return { success: true, orderId: order.id };
+  return { success: true, orderId: order.id, price, listPrice };
 }
 
 /** Suma una unidad a una línea existente de la comanda. */

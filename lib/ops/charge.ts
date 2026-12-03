@@ -35,6 +35,79 @@ export interface ChargeInput {
   tip?: TipInput | null;
   /** Cuenta dividida: qué líneas y cuántas unidades. Sin esto se cobra la cuenta completa. */
   items?: { id: number; quantity: number }[] | null;
+  /** Cobro que un aparato ya hizo sin conexión (lo aplica lib/sync/apply.ts). */
+  device?: DeviceCharge;
+}
+
+/** Línea que cobró el aparato, tal como la tenía en su cuenta (precio del momento en que se pidió). */
+export interface DeviceLine {
+  productId: number;
+  variant: string;
+  price: number;
+  quantity: number;
+  parts?: { productId: number; quantity: number; slotName: string }[];
+}
+
+export interface DeviceCharge {
+  deviceId: number;
+  /** Cuándo cobró el aparato: es la fecha del pago, la venta y la factura. */
+  at: Date;
+  /** Id que el aparato le dio al pago (evita registrarlo dos veces). */
+  paymentUid: string;
+  lines: DeviceLine[];
+  /** Número de su bloque con el que ya emitió (e imprimió) la factura. */
+  invoice?: { blockId: number; sequence: number } | null;
+  /** Encargado que autorizó el descuento en el aparato (validó su PIN sin conexión). */
+  authorizedBy?: string | null;
+  /** Lo que el aparato cobró (consumo con descuento, sin propina): si no cuadra, queda para revisión. */
+  expectedAmount?: number | null;
+}
+
+const samePrice = (a: number, b: number) => Math.abs(a - b) < 0.005;
+
+/**
+ * Busca en la cuenta las líneas que cobró el aparato. Devuelve qué hay que descontar de cada línea,
+ * si con eso la cuenta queda cobrada completa, o por qué no cuadra (otra caja la cobró, se quitaron productos…).
+ */
+async function matchDeviceLines(tx: Tx, orderId: number, lines: DeviceLine[]) {
+  const items = await tx.orderItem.findMany({ where: { orderId }, orderBy: { id: "asc" } });
+  const left = new Map(items.map((i) => [i.id, i.quantity]));
+  for (const line of lines) {
+    let need = line.quantity;
+    for (const item of items) {
+      if (need <= 0) break;
+      if (item.productId !== line.productId || item.variant !== (line.variant ?? "") || !samePrice(item.price, line.price)) continue;
+      const take = Math.min(need, left.get(item.id) ?? 0);
+      left.set(item.id, (left.get(item.id) ?? 0) - take);
+      need -= take;
+    }
+    if (need > 0) return { conflict: "La cuenta ya no tiene todo lo que cobró el aparato (se cobró o cambió en otra caja)." };
+  }
+  const plan = items.map((i) => ({ itemId: i.id, before: i.quantity, after: left.get(i.id) ?? 0 }));
+  return { plan, full: plan.every((p) => p.after === 0) };
+}
+
+/** Líneas del aparato con los nombres de los productos (para la factura, el ticket y los reportes). */
+async function deviceChargedLines(tx: Tx, lines: DeviceLine[]): Promise<Charged[]> {
+  if (lines.length === 0) throw new OpError("El cobro del aparato no trae productos.");
+  const ids = new Set<number>();
+  for (const l of lines) {
+    if (!(l.quantity > 0) || !(l.price >= 0)) throw new OpError("Línea de cobro no válida.");
+    ids.add(l.productId);
+    l.parts?.forEach((p) => ids.add(p.productId));
+  }
+  const products = await tx.product.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true } });
+  const name = new Map(products.map((p) => [p.id, p.name]));
+  if (name.size !== ids.size) throw new OpError("El cobro del aparato trae productos que ya no existen.");
+  return lines.map((l, i) => ({
+    itemId: i, // en un cobro del aparato, la "línea" es su posición (así llega también el descuento por producto)
+    productId: l.productId,
+    name: name.get(l.productId)!,
+    quantity: l.quantity,
+    price: l.price,
+    parts: (l.parts ?? []).map((p) => ({ productId: p.productId, quantity: p.quantity, product: { name: name.get(p.productId)! } })),
+    remaining: 0,
+  }));
 }
 
 function cleanCustomer(customer: InvoiceCustomer) {
@@ -104,7 +177,8 @@ async function chargedLines(tx: Tx, orderId: number, items: ChargeInput["items"]
  * se toca la cuenta, se registra el pago, se descuenta el inventario y se emite la factura.
  */
 export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
-  const full = !input.items;
+  const device = input.device;
+  let full = !input.items;
   const invoiceCustomer = cleanCustomer(input.customer);
 
   // Mismo orden de bloqueo en todas las operaciones (mesa → cuenta → rango CAI) para no trabarse entre sí
@@ -112,10 +186,27 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
   if (!(await lockOrder(tx, input.orderId))) throw new OpError("La cuenta no existe.");
   const order = await tx.order.findUnique({ where: { id: input.orderId }, include: { table: true } });
   if (!order) throw new OpError("La cuenta no existe.");
-  // Otra caja (o un doble toque) ya la cobró mientras tanto: no se cobra dos veces
-  if (order.status !== "OPEN") throw new OpError("Esta cuenta ya fue cobrada.");
-
-  const charged = await chargedLines(tx, input.orderId, input.items);
+  // Lo que no cuadra en un cobro del aparato: se registra igual (ya cobró e imprimió) y queda para revisión
+  const conflicts: string[] = [];
+  let plan: { itemId: number; before: number; after: number }[] | null = null;
+  let charged: Charged[];
+  if (device) {
+    charged = await deviceChargedLines(tx, device.lines);
+    if (order.status !== "OPEN") {
+      conflicts.push("La cuenta ya estaba cobrada en el servidor cuando llegó este cobro.");
+    } else {
+      const m = await matchDeviceLines(tx, input.orderId, device.lines);
+      if ("conflict" in m) conflicts.push(m.conflict!);
+      else {
+        plan = m.plan;
+        full = m.full;
+      }
+    }
+  } else {
+    // Otra caja (o un doble toque) ya la cobró mientras tanto: no se cobra dos veces
+    if (order.status !== "OPEN") throw new OpError("Esta cuenta ya fue cobrada.");
+    charged = await chargedLines(tx, input.orderId, input.items);
+  }
   if (charged.length === 0) {
     throw new OpError(full ? "La cuenta no tiene productos por cobrar" : "Selecciona lo que se va a cobrar");
   }
@@ -134,7 +225,8 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
   if (input.discount) {
     const r = await resolveDiscount(
       input.discount,
-      lines.map((l, i) => ({ key: charged[i].itemId, name: charged[i].name, total: l.total }))
+      lines.map((l, i) => ({ key: charged[i].itemId, name: charged[i].name, total: l.total })),
+      device ? { preAuthorizedBy: device.authorizedBy ?? null } : undefined
     );
     if ("error" in r) throw new OpError(r.error);
     resolved = r;
@@ -162,21 +254,43 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
   const usesTransfer = method === "TRANSFER" || (method === "MIXED" && mixedWith === "TRANSFER");
   const reference = usesTransfer ? String(input.extra?.reference ?? "").replace(/\s+/g, " ").trim().slice(0, 60) : "";
 
+  if (device?.expectedAmount != null && !samePrice(device.expectedAmount, amount)) {
+    conflicts.push(`El aparato cobró ${device.expectedAmount.toFixed(2)} y el servidor calcula ${amount.toFixed(2)}.`);
+  }
+
   // --- A partir de aquí se escribe. Cualquier error deshace todo lo anterior.
   // Cuenta dividida: se quita de la cuenta lo cobrado. Cuenta completa: las líneas se conservan en el pedido pagado.
-  if (!full) {
+  // Cobro del aparato que no cuadra: no se toca la cuenta (lo decide el encargado al revisar).
+  if (!full && device && plan) {
+    for (const p of plan) {
+      if (p.after === p.before) continue;
+      if (p.after <= 0) await tx.orderItem.delete({ where: { id: p.itemId } });
+      else await tx.orderItem.update({ where: { id: p.itemId }, data: { quantity: p.after } });
+    }
+  } else if (!full && !device) {
     for (const c of charged) {
       if (c.remaining <= 0) await tx.orderItem.delete({ where: { id: c.itemId } });
       else await tx.orderItem.update({ where: { id: c.itemId }, data: { quantity: c.remaining } });
     }
   }
+  const at = device?.at ?? new Date();
   const payment = await tx.payment.create({
-    data: { orderId: input.orderId, amount, discount: applied.gross, tip, method, cardAmount, mixedWith, reference },
+    data: {
+      orderId: input.orderId,
+      amount,
+      discount: applied.gross,
+      tip,
+      method,
+      cardAmount,
+      mixedWith,
+      reference,
+      ...(device ? { uid: device.paymentUid, deviceId: device.deviceId, createdAt: at, syncedAt: new Date() } : {}),
+    },
     include: { order: { include: { table: true } } },
   });
   if (resolved) {
     await tx.paymentDiscount.create({
-      data: { paymentId: payment.id, ...resolved.record, appliedBy: ctx.waiterName ?? null },
+      data: { paymentId: payment.id, ...resolved.record, appliedBy: ctx.waiterName ?? null, createdAt: at },
     });
   }
 
@@ -184,7 +298,8 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
     input.orderId,
     expandSoldLines(charged.map((c) => ({ productId: c.productId, quantity: c.quantity, parts: c.parts }))),
     saleNote(order),
-    tx
+    tx,
+    at
   );
   await recordSales(
     {
@@ -193,6 +308,7 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
       items: soldItems,
       lines: applied.discounted,
       discounts: resolved?.perLine,
+      at,
     },
     tx
   );
@@ -208,12 +324,16 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
       customer,
       discountNet: applied.net,
       tip,
+      offline: device?.invoice ? { ...device.invoice, deviceId: device.deviceId, at } : undefined,
     },
     tx
   );
+  if (device?.invoice && !invoice) conflicts.push("El aparato emitió factura, pero el servidor no la pudo registrar (facturación apagada).");
 
+  // Un cobro del aparato que no cuadra no cierra la cuenta ni libera la mesa
+  const settles = !device || !!plan;
   const remainingItems = full ? 0 : await tx.orderItem.count({ where: { orderId: input.orderId } });
-  if (remainingItems === 0) {
+  if (remainingItems === 0 && settles) {
     await tx.order.update({ where: { id: input.orderId }, data: { status: "PAID" } });
     await tx.table.update({ where: { id: input.mesaId }, data: { status: "FREE" } });
   }
@@ -234,5 +354,6 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
     remainingItems,
     invoice,
     invoiceWarning,
+    conflicts,
   };
 }
