@@ -156,6 +156,17 @@ export async function setRestaurantActive(id: number, active: boolean): Promise<
   return { success: true };
 }
 
+/**
+ * Modo sin conexión (ver docs/plan-offline-fase1.md). Al apagarlo, los aparatos dejan de poder
+ * sincronizar; sus datos y bloques de facturas se conservan y vuelven a funcionar si se enciende otra vez.
+ */
+export async function setOfflineMode(id: number, on: boolean): Promise<Result> {
+  await requirePlatform();
+  await rootPrisma.restaurant.update({ where: { id }, data: { offlineMode: on } });
+  refresh(id);
+  return { success: true };
+}
+
 /** Acceso de dueño: crea la cuenta o le asigna una contraseña temporal nueva (y cierra sus sesiones). */
 export async function grantOwnerAccess(
   id: number,

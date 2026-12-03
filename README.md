@@ -74,6 +74,15 @@ Panel del equipo que vende y administra Ristemo. Solo abre en el dominio princip
 - Tras varios intentos fallidos se bloquea un rato el correo (y la IP), igual que el PIN de los meseros. La cookie del mesero va firmada.
 - **Primer acceso:** un restaurante sin cuentas (como el local que ya usaba el sistema) muestra en `/login` el formulario para crear la cuenta del dueño, protegido con la clave de instalación `ADMIN_PASSWORD`.
 
+## Modo sin conexión (en construcción)
+
+Sirve para que las cajas y tablets sigan trabajando si se va el internet o la luz, y sincronicen al volver. Plan completo en [docs/plan-offline-fase1.md](docs/plan-offline-fase1.md).
+
+- **Quién lo enciende.** Lo enciende la plataforma, restaurante por restaurante (*Plataforma → restaurante → Modo sin conexión*). Apagado, el restaurante no ve nada nuevo.
+- **Aparatos.** Encendido, el restaurante ve *Ajustes → Sin conexión*. Ahí el dueño agrega cada aparato y recibe un código de un solo uso para emparejarlo, y puede darlo de baja si se pierde. Los aparatos que cobran reciben bloques de números de factura apartados solo para ellos, así nunca se repite un número.
+- **Por revisar.** En la misma pantalla aparece lo que llegó de los aparatos y no cuadró, por ejemplo una cuenta cobrada en dos cajas. Los cobros con factura se guardan siempre; el encargado lo revisa y lo marca como revisado.
+- **API.** La de los aparatos está en [docs/api-sync.md](docs/api-sync.md). La app que trabaja sin conexión (PWA) es la fase 2: todavía no existe.
+
 ## Desarrollo local
 
 ```bash
