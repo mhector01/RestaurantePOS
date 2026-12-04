@@ -201,8 +201,8 @@ function Status({ local, busy, onSync, onForget }: { local: Local; busy: boolean
       )}
 
       <p className="text-xs text-muted-foreground">
-        Mientras tenga internet, este aparato actualiza su copia cada minuto. La pantalla para seguir atendiendo sin internet llega en
-        la siguiente actualización del sistema.
+        Mientras tenga internet, este aparato actualiza su copia cada minuto. Si se va el internet, pasa solo a la pantalla sin
+        conexión: en una caja se siguen tomando pedidos, y al volver la conexión se suben solos.
       </p>
 
       <div className="flex flex-col sm:flex-row gap-2">

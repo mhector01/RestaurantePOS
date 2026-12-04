@@ -110,10 +110,14 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
     [catalog]
   );
 
+  const viewRef = useRef(view);
   const navigate = useCallback((href: string) => {
     const v = viewFromPath(href);
     if (v) {
       setView(v);
+      viewRef.current = v;
+      // La vista queda en la dirección: si la página se recarga (o al volver en línea) se abre la misma.
+      window.history.replaceState(null, "", `/sin-conexion?desde=${encodeURIComponent(href)}`);
       window.scrollTo(0, 0);
     } else toast("No disponible sin conexión.");
   }, []);
@@ -205,12 +209,20 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
         setConnection({ kind: "error", message: `Quedan ${pushed.left} cambios por subir. Se reintenta solo.` });
         return;
       }
+      // Un para llevar abierto sin conexión tiene id local; en el servidor tiene otro (mismo uid).
+      const current = viewRef.current;
+      const openUid =
+        current.name === "order" && current.orderId !== undefined
+          ? stateRef.current.orders.find((o) => o.id === current.orderId)?.uid
+          : undefined;
       const fresh = await refreshSnapshot();
       await resetFromSnapshot(fresh);
       const state = await loadLocalState();
       stateRef.current = state;
       setSnapshot(fresh);
       setLocal(state);
+      const moved = openUid ? state.orders.find((o) => o.uid === openUid) : undefined;
+      if (moved) navigate(`/llevar/${moved.id}`);
       setConnection({ kind: "back", problems: pushed.problems });
     } catch (e) {
       if (e instanceof DeviceGoneError) setConnection({ kind: "error", message: e.message });
@@ -219,7 +231,7 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
     } finally {
       busy.current = false;
     }
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
     const timer = setInterval(check, CHECK_EVERY_MS);

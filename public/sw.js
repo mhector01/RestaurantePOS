@@ -3,9 +3,11 @@
 //
 // - Guarda la pantalla /sin-conexion y los archivos que necesita (/_next/static/…).
 // - Navegación: primero la red; si no hay, manda a /sin-conexion.
+// - Imágenes de /_next/image (el logo): primero la red; sin conexión, la última que se vio.
 // - Nunca guarda /api, acciones del servidor ni otras páginas.
 
 const SHELL_CACHE = "ristemo-shell-v1";
+const IMAGE_CACHE = "ristemo-img-v1";
 const OFFLINE_URL = "/sin-conexion";
 const EXTRA_ASSETS = ["/manifest.webmanifest", "/icon.png", "/apple-icon.png"];
 
@@ -76,6 +78,22 @@ self.addEventListener("fetch", (event) => {
 
   if (url.pathname.startsWith("/_next/static/")) {
     event.respondWith(caches.match(url.pathname).then((hit) => hit || fetch(req)));
+    return;
+  }
+  // Logos optimizados por Next (el del PIN, por ejemplo): se guardan al verlos con internet
+  // para que sigan saliendo sin conexión. Primero la red, así nunca se queda uno viejo.
+  if (url.pathname === "/_next/image") {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            void caches.open(IMAGE_CACHE).then((c) => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((hit) => hit || Response.error()))
+    );
     return;
   }
   if (req.mode === "navigate") {
