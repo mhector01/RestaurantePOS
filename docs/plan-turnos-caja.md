@@ -72,7 +72,14 @@ Historial de turnos en Reportes → Turnos, con faltantes y sobrantes por cajero
 ## Sin conexión
 
 - El aparato guarda el turno abierto de su caja. Los cobros que hace sin internet
-  llevan ese shiftId y al sincronizar caen en el turno correcto.
+  guardan ese shiftId en la cola. Al sincronizar, el servidor valida que el turno
+  sea de la misma caja y que el cobro corresponda al horario del turno. No usa como
+  reemplazo el turno abierto en ese momento.
+- Si el turno ya cerró, el cobro se ve aparte en su reporte, sin modificar el
+  arqueo. Si no se puede validar el turno original (o una cola anterior no lo
+  tiene), el cobro se registra sin turno y se marca para revisión en Sin conexión.
+- Antes de salir de línea, sincronizar con el turno abierto. Antes de cerrar,
+  comprobar que los aparatos de la caja hayan subido sus cobros pendientes.
 - Primera versión: abrir, cerrar y registrar movimientos necesitan internet.
   Después se agregan como operaciones de sincronización (shift.open,
   shift.movement, shift.close).

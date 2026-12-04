@@ -95,6 +95,15 @@ export function ShiftReport({ s, business }: { s: ShiftSummary; business: string
           </>
         )}
         <p>--------------------------------</p>
+        {s.latePayments.count > 0 && (
+          <>
+            <p className="font-bold">Cobros sincronizados tras el cierre ({s.latePayments.count})</p>
+            <Row label="Ventas" value={formatMoney(s.latePayments.sales)} />
+            <Row label="Efectivo con propinas" value={formatMoney(s.latePayments.cash)} />
+            <p>No incluidos en el arqueo original.</p>
+            <p>--------------------------------</p>
+          </>
+        )}
         <p className="mt-6">Firma: ____________________________</p>
       </div>
 
@@ -120,6 +129,14 @@ export function ShiftReport({ s, business }: { s: ShiftSummary; business: string
               <span className="text-right font-semibold">{formatMoney(s.countedCash ?? 0)}</span>
             </div>
           </div>
+        )}
+
+        {s.latePayments.count > 0 && (
+          <section className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 text-sm">
+            <h2 className="font-semibold">Cobros sincronizados después del cierre ({s.latePayments.count})</h2>
+            <p>Ventas: {formatMoney(s.latePayments.sales)} · Efectivo con propinas: {formatMoney(s.latePayments.cash)}</p>
+            <p className="text-muted-foreground">Pertenecen a este turno y no modifican el arqueo original.</p>
+          </section>
         )}
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

@@ -51,6 +51,7 @@ export interface DeviceLine {
 
 export interface DeviceCharge {
   deviceId: number;
+  shiftId?: number | null;
   /** Cuándo cobró el aparato: es la fecha del pago, la venta y la factura. */
   at: Date;
   /** Id que el aparato le dio al pago (evita registrarlo dos veces). */
@@ -259,8 +260,8 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
     conflicts.push(`El aparato cobró ${device.expectedAmount.toFixed(2)} y el servidor calcula ${amount.toFixed(2)}.`);
   }
 
-  // Turnos de caja: el cobro va al turno abierto de la caja (sin turno abierto no se cobra en línea)
-  const shiftId = await shiftForCharge(tx, { registerId: ctx.registerId, deviceId: device?.deviceId });
+  const { shiftId, needsReview } = await shiftForCharge(tx, { registerId: ctx.registerId, device });
+  if (needsReview) conflicts.push("El cobro se registró sin turno de caja. Revisa el turno original del aparato.");
 
   // --- A partir de aquí se escribe. Cualquier error deshace todo lo anterior.
   // Cuenta dividida: se quita de la cuenta lo cobrado. Cuenta completa: las líneas se conservan en el pedido pagado.

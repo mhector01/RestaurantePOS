@@ -1,7 +1,9 @@
 // Uso: TEST_DATABASE_URL=postgresql://... node scripts/pruebas-offline/turnos-test.cjs
 // Turnos de caja: el cobro queda en el turno abierto de la caja; sin turno abierto no se cobra en línea;
-// un cobro de aparato sin turno se registra igual. Usa el restaurante 1 de una base de PRUEBA.
+// un cobro de aparato conserva su turno original o se registra para revisión. Usa una base de PRUEBA.
+/* eslint-disable @typescript-eslint/no-require-imports -- Harness CommonJS para Jiti. */
 const path = require("path");
+const { randomUUID } = require("node:crypto");
 const root = process.argv[2] || path.resolve(__dirname, "../..");
 if (!process.env.TEST_DATABASE_URL) { console.error("Falta TEST_DATABASE_URL (una base de PRUEBA, nunca la de producción)"); process.exit(1); }
 process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -18,16 +20,22 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FALLA") + " " + m); if (!c) f
   const { runOp, OpError } = await jiti.import("@/lib/ops/db");
   const order = await jiti.import("@/lib/ops/order");
   const { charge } = await jiti.import("@/lib/ops/charge");
+  const { shiftSummary } = await jiti.import("@/lib/shift-summary");
+  const { sha256 } = await jiti.import("@/lib/sync/device");
+  const snapshotRoute = await jiti.import("@/app/api/sync/snapshot/route");
+  const pushRoute = await jiti.import("@/app/api/sync/push/route");
+  const { stateFromSnapshot } = await jiti.import("@/lib/offline/local-ops");
+  const { chargeLocal } = await jiti.import("@/lib/offline/local-charge");
   const r1 = (fn) => runAsRestaurant(1, fn);
 
   // --- Preparación: producto, mesa, caja con turnos encendidos
-  const prevShifts = (await db.restaurant.findUnique({ where: { id: 1 } })).shiftsEnabled;
+  const { shiftsEnabled: prevShifts, offlineMode } = await db.restaurant.findUniqueOrThrow({ where: { id: 1 } });
   let cat = await db.category.findFirst({ where: { restaurantId: 1 } });
   if (!cat) cat = await db.category.create({ data: { restaurantId: 1, name: "Pruebas turnos" } });
-  const product = await db.product.create({ data: { restaurantId: 1, name: `Prueba turno ${Date.now()}`, price: 50, categoryId: cat.id } });
+  const product = await db.product.create({ data: { restaurantId: 1, name: `Prueba turno ${Date.now()}`, price: 100, categoryId: cat.id } });
   const table = await db.table.create({ data: { restaurantId: 1, number: 900 + Math.floor(Math.random() * 90) } });
   const register = await db.cashRegister.create({ data: { restaurantId: 1, name: `Caja prueba ${Date.now()}` } });
-  await db.restaurant.update({ where: { id: 1 }, data: { shiftsEnabled: true } });
+  await db.restaurant.update({ where: { id: 1 }, data: { shiftsEnabled: true, offlineMode: true } });
 
   const newOrder = async () => {
     await r1(() => runOp((tx) => order.addItem(tx, { waiterId: null }, { tableId: table.id, productId: product.id })));
@@ -57,14 +65,26 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FALLA") + " " + m); if (!c) f
 
     // 4. Cobro de aparato sin turno abierto: se registra igual, sin turno
     await db.cashShift.update({ where: { id: shift.id }, data: { status: "CLOSED", closedAt: new Date() } });
-    const device = await db.device.create({ data: { restaurantId: 1, name: "Caja prueba turnos", registerId: register.id } });
+    const token = `rdv_${randomUUID()}`;
+    const device = await db.device.create({ data: {
+      restaurantId: 1, name: "Caja prueba turnos", registerId: register.id, tokenHash: sha256(token),
+    } });
+    const request = async (handler, url, ops) => {
+      const res = await r1(() => handler(new Request(`http://pos.test/api/sync/${url}`, {
+        method: ops ? "POST" : "GET",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: ops ? JSON.stringify({ ops }) : undefined,
+      })));
+      if (!res.ok) throw new Error(`sync/${url}: HTTP ${res.status}`);
+      return res.json();
+    };
     o = await newOrder();
     const item = await db.orderItem.findFirst({ where: { orderId: o.id } });
     r = await tryCharge(
       { waiterId: null },
       {
         orderId: o.id, mesaId: table.id, method: "CASH",
-        device: { deviceId: device.id, at: new Date(), paymentUid: require("crypto").randomUUID(), lines: [{ productId: product.id, variant: "", price: item.price, quantity: item.quantity }] },
+        device: { deviceId: device.id, at: new Date(), paymentUid: randomUUID(), lines: [{ productId: product.id, variant: "", price: item.price, quantity: item.quantity }] },
       }
     );
     ok(!r.error && !r.crash, "cobro de aparato sin turno se registra " + JSON.stringify(r.error ?? r.crash ?? ""));
@@ -104,7 +124,6 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FALLA") + " " + m); if (!c) f
     await db.cashShift.update({ where: { id: shift2.id }, data: { status: "CLOSED", closedAt: new Date() } });
 
     // 6. Resumen del turno: efectivo esperado = fondo + ventas y propinas en efectivo + entradas − salidas
-    const { shiftSummary } = await jiti.import("@/lib/shift-summary");
     const shift3 = await db.cashShift.create({ data: { restaurantId: 1, registerId: register.id, openingCash: 500, openedByName: "Prueba" } });
     const o3 = await db.order.create({ data: { restaurantId: 1, tableId: table.id, status: "PAID" } });
     const pay3 = (data) => db.payment.create({ data: { restaurantId: 1, orderId: o3.id, shiftId: shift3.id, ...data } });
@@ -127,7 +146,74 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FALLA") + " " + m); if (!c) f
     await db.cashMovement.create({ data: { restaurantId: 1, shiftId: shift3.id, type: "DEPOSIT", amount: 1000, reason: "después", userName: "Prueba" } });
     ok((await r1(() => shiftSummary(shift3.id))).expectedCash === 720, "un turno cerrado conserva su esperado");
 
-    // 7. Turnos apagados: se cobra como siempre, sin turno
+    // 7. Flujo real del aparato: snapshot → cobro local → cierre A y apertura B → sincronización.
+    const t = Date.now();
+    const a = await db.cashShift.create({ data: {
+      restaurantId: 1, registerId: register.id, openingCash: 500, openedByName: "Prueba",
+      openedAt: new Date(t - 10_000),
+    } });
+    const pendingOrder = await newOrder();
+    const snapshot = await request(snapshotRoute.GET, "snapshot");
+    ok(snapshot.shiftId === a.id, "el snapshot lleva el turno A de la caja");
+    const catalog = { ...snapshot.catalog, fiscal: { ...snapshot.catalog.fiscal, enabled: false } };
+    const fiscal = { canInvoice: false, blocks: [], usedByBlock: {}, hashPin: async () => "" };
+    const local = await chargeLocal(stateFromSnapshot(snapshot, catalog),
+      { catalog, waiterId: null, shiftId: snapshot.shiftId, now: new Date(t - 8_000) },
+      fiscal, { orderId: pendingOrder.id, items: null, method: "CASH" });
+    if (local.error) throw new Error(local.error);
+    const [op] = local.ops;
+    ok(op.payload.shiftId === a.id && local.payment.amount === 100, "el cobro local guarda L 100 y su turno A");
+
+    await db.cashShift.update({ where: { id: a.id }, data: {
+      status: "CLOSED", closedAt: new Date(t - 5_000), expectedCash: 500, countedCash: 600, difference: 100,
+    } });
+    const b = await db.cashShift.create({ data: {
+      restaurantId: 1, registerId: register.id, openingCash: 200, openedByName: "Prueba",
+      openedAt: new Date(t - 4_000),
+    } });
+    const push = (op) => request(pushRoute.POST, "push", [op]);
+    const first = await push(op);
+    const replay = await push(op);
+    const duplicate = await push({ ...op, opId: randomUUID() });
+    const stored = await db.payment.findMany({ where: { uid: op.payload.paymentUid } });
+    ok(first.results[0]?.status === "APPLIED" && replay.results[0]?.result?.paymentId === stored[0]?.id &&
+      duplicate.results[0]?.result?.duplicate === true && stored.length === 1, "dos reintentos no duplican el cobro");
+    ok(stored[0]?.shiftId === a.id, "el cobro tardío se asigna al turno A, no a B");
+    const closed = await r1(() => shiftSummary(a.id));
+    const next = await r1(() => shiftSummary(b.id));
+    ok(closed.expectedCash === 500 && closed.countedCash === 600 && closed.difference === 100 && closed.sales.cash === 0,
+      "el arqueo y los totales originales de A no cambian");
+    ok(closed.latePayments.count === 1 && closed.latePayments.cash === 100 && closed.latePayments.sales === 100,
+      "el reporte de A muestra L 100 aparte como cobro sincronizado tras el cierre");
+    ok(next.sales.cash === 0 && next.expectedCash === 200, "el reporte de B no recibe esos L 100");
+
+    const sendFor = async (shiftId, at) => {
+      const target = await newOrder();
+      const paymentUid = randomUUID();
+      const outcome = (await push({ ...op, opId: randomUUID(), clientAt: at.toISOString(),
+        payload: { ...op.payload, paymentUid, orderUid: target.uid, shiftId },
+      })).results[0];
+      return { outcome, payment: await db.payment.findFirst({ where: { uid: paymentUid } }) };
+    };
+    const stale = await sendFor(a.id, new Date(t - 1_000));
+    ok(stale.outcome?.status === "CONFLICT" && stale.payment?.shiftId === null,
+      "snapshot viejo: guarda el cobro sin turno para revisión");
+    const legacy = await sendFor(undefined, new Date(t - 1_000));
+    ok(legacy.outcome?.status === "CONFLICT" && legacy.payment?.shiftId === null,
+      "aparato anterior sin turno en su cola: guarda el cobro sin asignarlo a B");
+    const otherRegister = await db.cashRegister.create({ data: { restaurantId: 1, name: `Otra caja prueba ${t}`, active: false } });
+    const other = await db.cashShift.create({ data: {
+      restaurantId: 1, registerId: otherRegister.id, openingCash: 0, openedByName: "Prueba",
+      openedAt: new Date(t - 10_000),
+    } });
+    const wrong = await sendFor(other.id, new Date(t - 1_000));
+    ok(wrong.outcome?.status === "CONFLICT" && wrong.payment?.shiftId === null, "no se acepta el turno de otra caja");
+    const inTime = await sendFor(b.id, new Date(t - 1_000));
+    ok(inTime.outcome?.status === "APPLIED" && inTime.payment?.shiftId === b.id,
+      "un cobro del turno B sí se asigna a B mientras está abierto");
+    await db.cashShift.updateMany({ where: { id: { in: [b.id, other.id] } }, data: { status: "CLOSED", closedAt: new Date() } });
+
+    // 8. Turnos apagados: se cobra como siempre, sin turno
     await db.restaurant.update({ where: { id: 1 }, data: { shiftsEnabled: false } });
     o = await newOrder();
     r = await tryCharge({ waiterId: null, registerId: null }, { orderId: o.id, mesaId: table.id, method: "CASH" });
@@ -135,7 +221,7 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FALLA") + " " + m); if (!c) f
   } finally {
     await db.cashShift.updateMany({ where: { id: { in: openNow.map((s) => s.id) } }, data: { status: "OPEN" } });
     await db.cashRegister.update({ where: { id: register.id }, data: { active: false } });
-    await db.restaurant.update({ where: { id: 1 }, data: { shiftsEnabled: prevShifts } });
+    await db.restaurant.update({ where: { id: 1 }, data: { shiftsEnabled: prevShifts, offlineMode } });
     await db.$disconnect();
   }
   console.log(fails ? `\n${fails} FALLA(S)` : "\nTodo bien");

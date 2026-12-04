@@ -21,6 +21,8 @@ export interface ShiftSummary {
   /** Cuántos cobros hubo de cada forma (un mixto cuenta aparte). */
   counts: { CASH: number; CARD: number; TRANSFER: number; MIXED: number; total: number };
   discounts: number;
+  /** Cobros incorporados tras cerrar, fuera del arqueo original. */
+  latePayments: { count: number; sales: number; cash: number };
   tips: { cash: number; other: number; total: number };
   tipsByWaiter: { name: string; amount: number }[];
   byWaiter: { name: string; total: number; count: number }[];
@@ -52,7 +54,7 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
     where: { id: shiftId },
     include: {
       register: { select: { name: true } },
-      payments: { select: { amount: true, tip: true, method: true, cardAmount: true, mixedWith: true, discount: true, order: { select: { id: true, user: { select: { name: true } } } } } },
+      payments: { select: { amount: true, tip: true, method: true, cardAmount: true, mixedWith: true, discount: true, syncedAt: true, order: { select: { id: true, user: { select: { name: true } } } } } },
       movements: { orderBy: { createdAt: "asc" } },
     },
   });
@@ -62,10 +64,17 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
   const counts = { CASH: 0, CARD: 0, TRANSFER: 0, MIXED: 0, total: 0 };
   const tips = { cash: 0, other: 0, total: 0 };
   let discounts = 0;
+  const latePayments = { count: 0, sales: 0, cash: 0 };
   const tipsBy = new Map<string, number>();
   const waiters = new Map<string, { total: number; orders: Set<number> }>();
   for (const p of shift.payments) {
     const s = paymentSplit(p);
+    if (shift.status === "CLOSED" && shift.closedAt && p.syncedAt && p.syncedAt > shift.closedAt) {
+      latePayments.count += 1;
+      latePayments.sales += p.amount;
+      latePayments.cash += s.cash + s.tipCash;
+      continue;
+    }
     sales.cash += s.cash;
     sales.card += s.card;
     sales.transfer += s.transfer;
@@ -106,6 +115,7 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
     sales: { cash: round2(sales.cash), card: round2(sales.card), transfer: round2(sales.transfer), total: round2(sales.total) },
     counts,
     discounts: round2(discounts),
+    latePayments: { ...latePayments, sales: round2(latePayments.sales), cash: round2(latePayments.cash) },
     tips: { cash: round2(tips.cash), other: round2(tips.other), total: round2(tips.total) },
     tipsByWaiter: [...tipsBy.entries()].map(([name, amount]) => ({ name, amount: round2(amount) })).sort((a, b) => b.amount - a.amount),
     byWaiter: [...waiters.entries()]

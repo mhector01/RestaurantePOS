@@ -88,32 +88,51 @@ export async function cashState(): Promise<CashState> {
   };
 }
 
-/**
- * Turno al que va un cobro. Con los turnos apagados: null (se cobra como siempre).
- * - Cobro en línea: la caja debe tener turno abierto; si no, no se cobra.
- * - Cobro que un aparato ya hizo sin conexión: va al turno abierto de su caja, si hay; nunca se rechaza.
- * Bloquea el turno (FOR SHARE) para que no se cierre mientras se registra el cobro.
- */
-export async function shiftForCharge(tx: Tx, opts: { registerId?: number | null; deviceId?: number | null }) {
+/** La caja del aparato, o la única activa si todavía no se le asignó una. */
+export async function registerForDevice(db: Tx | typeof prisma, assigned: number | null) {
+  if (assigned != null) return assigned;
+  const active = await db.cashRegister.findMany({ where: { active: true }, select: { id: true }, take: 2 });
+  return active.length === 1 ? active[0].id : null;
+}
+
+/** En línea usa el turno abierto. Un aparato solo puede usar el turno que guardó al cobrar. */
+export async function shiftForCharge(tx: Tx, opts: {
+  registerId?: number | null;
+  device?: { deviceId: number; shiftId?: number | null; at: Date };
+}): Promise<{ shiftId: number | null; needsReview: boolean }> {
   const restaurant = await getRestaurant();
-  if (!restaurant?.shiftsEnabled) return null;
+  if (!restaurant?.shiftsEnabled) return { shiftId: null, needsReview: false };
   const rid = await currentRestaurantId();
-  let registerId = opts.registerId ?? null;
-  if (opts.deviceId) {
-    const device = await tx.device.findUnique({ where: { id: opts.deviceId }, select: { registerId: true } });
-    registerId = device?.registerId ?? null;
-    if (!registerId) {
-      const only = await tx.cashRegister.findMany({ where: { active: true }, select: { id: true }, take: 2 });
-      registerId = only.length === 1 ? only[0].id : null;
+  if (opts.device) {
+    const { deviceId, shiftId, at } = opts.device;
+    const unassigned = { shiftId: null, needsReview: true };
+    if (shiftId == null || !Number.isSafeInteger(shiftId) || shiftId <= 0 || shiftId > 2147483647) return unassigned;
+
+    const device = await tx.device.findUnique({ where: { id: deviceId }, select: { registerId: true } });
+    if (!device) return unassigned;
+    const registerId = await registerForDevice(tx, device.registerId);
+    if (!registerId) return unassigned;
+
+    // Incluso si se cerró, se conserva el turno original si el cobro ocurrió durante él.
+    // El bloqueo mantiene el cierre y el registro del cobro en orden.
+    const [shift] = await tx.$queryRaw<{ id: number; openedAt: Date; closedAt: Date | null; status: string }[]>`
+      SELECT id, "openedAt", "closedAt", status FROM "CashShift"
+      WHERE id = ${shiftId} AND "registerId" = ${registerId} AND "restaurantId" = ${rid}
+      FOR SHARE`;
+    const time = at.getTime();
+    if (!shift || !Number.isFinite(time) || time < shift.openedAt.getTime()) return unassigned;
+    if (shift.status === "OPEN" || (shift.status === "CLOSED" && shift.closedAt && time <= shift.closedAt.getTime())) {
+      return { shiftId: shift.id, needsReview: false };
     }
-    if (!registerId) return null;
+    return unassigned;
   }
+
+  const registerId = opts.registerId;
   if (!registerId) throw new OpError("Elige en qué caja estás cobrando (botón de la caja en la pantalla principal).");
-  const rows = await tx.$queryRaw<{ id: number }[]>`
+  const [shift] = await tx.$queryRaw<{ id: number }[]>`
     SELECT id FROM "CashShift"
     WHERE "registerId" = ${registerId} AND "restaurantId" = ${rid} AND status = 'OPEN'
     FOR SHARE`;
-  if (rows[0]) return rows[0].id;
-  if (opts.deviceId) return null;
+  if (shift) return { shiftId: shift.id, needsReview: false };
   throw new OpError("Esta caja no tiene turno abierto. Abre el turno en la pantalla principal antes de cobrar.");
 }

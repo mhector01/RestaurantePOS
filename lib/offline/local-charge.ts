@@ -270,6 +270,7 @@ export async function chargeLocal(
     payload: {
       orderUid: order.uid,
       paymentUid,
+      shiftId: ctx.shiftId ?? null,
       method,
       lines: charged.map(({ line, quantity }) => ({
         productId: line.productId,
