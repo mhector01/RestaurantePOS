@@ -2,10 +2,9 @@
 
 import { printWhenReady } from "@/lib/print";
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { AlertTriangle, Banknote, Check, CreditCard, FileText, Landmark, Loader2, Minus, Plus, Printer, Split } from "lucide-react";
-import { processFullPayment, processProductPayment } from "@/app/actions";
+import { usePosActions } from "./PosActions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { TicketPrint, type TicketPayment } from "@/components/TicketPrint";
@@ -65,7 +64,7 @@ export function CheckoutDialog({
   discountRules,
   tipRules,
 }: Props) {
-  const router = useRouter();
+  const { processFullPayment, processProductPayment, navigate } = usePosActions();
   const [mode, setMode] = useState<Mode>(initialMode);
   const [method, setMethod] = useState<Method>("CASH");
   const [qty, setQty] = useState<Record<number, number>>({});
@@ -194,7 +193,7 @@ export function CheckoutDialog({
 
   const finish = () => {
     onOpenChange(false);
-    if (result && result.remainingItems === 0) router.push(takeout ? "/llevar" : "/");
+    if (result && result.remainingItems === 0) navigate(takeout ? "/llevar" : "/");
   };
 
   return (

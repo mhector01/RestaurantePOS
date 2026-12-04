@@ -5,7 +5,6 @@ import type { TipRules } from "@/lib/tips";
 import { printWhenReady } from "@/lib/print";
 import { PreBillPrint } from "./PreBillPrint";
 import { useMemo, useOptimistic, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   BellRing,
@@ -21,13 +20,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import {
-  addProductToOrder,
-  cancelTakeoutOrder,
-  clearOrder,
-  incrementOrderItem,
-  removeProductFromOrder,
-} from "@/app/actions";
+import { usePosActions } from "./PosActions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmAction } from "./ConfirmAction";
@@ -132,7 +125,8 @@ export function OrderWorkspace({
   waiterName = null,
 }: Props) {
   const soldOutSet = useMemo(() => new Set(soldOut), [soldOut]);
-  const router = useRouter();
+  const { addProductToOrder, cancelTakeoutOrder, clearOrder, incrementOrderItem, removeProductFromOrder, navigate } =
+    usePosActions();
   const [, startTransition] = useTransition();
   const [optimisticItems, applyOptimistic] = useOptimistic(items, (state: OrderLine[], action: OptimisticAction) => {
     switch (action.type) {
@@ -295,7 +289,7 @@ export function OrderWorkspace({
               const res = await cancelTakeoutOrder(orderId);
               if (res.success) {
                 setSheetOpen(false);
-                router.push("/llevar");
+                navigate("/llevar");
               }
               return res;
             }}

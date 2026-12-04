@@ -1,10 +1,9 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { LogOut, UserRound } from "lucide-react";
 import { toast } from "sonner";
-import { logoutWaiter } from "@/app/actions";
+import { usePosActions } from "./PosActions";
 import { PinPad } from "@/components/PinPad";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -20,7 +19,7 @@ function initials(name: string) {
 
 /** Muestra quién está atendiendo y permite cambiar de mesero. */
 export function WaiterChip({ name, dark = false }: { name: string | null; dark?: boolean }) {
-  const router = useRouter();
+  const { logoutWaiter, refresh } = usePosActions();
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
 
@@ -28,7 +27,7 @@ export function WaiterChip({ name, dark = false }: { name: string | null; dark?:
     startTransition(async () => {
       await logoutWaiter();
       toast("Sesión cerrada");
-      router.refresh();
+      refresh();
     });
 
   return (
