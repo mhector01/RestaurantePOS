@@ -1,11 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ArrowLeft, ChefHat, Delete, Loader2, Settings } from "lucide-react";
-import { loginWaiter } from "@/app/actions";
+import { PosLink as Link, usePosActions } from "@/components/pos/PosActions";
 import { BrandLogo } from "@/components/Brand";
 import { cn } from "@/lib/utils";
 
@@ -28,7 +26,7 @@ export function PinPad({
   onSuccess,
   lockScreen = false,
 }: Props) {
-  const router = useRouter();
+  const { loginWaiter, refresh } = usePosActions();
   const [pin, setPin] = useState("");
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -45,10 +43,10 @@ export function PinPad({
         return;
       }
       toast.success(`Hola, ${res.name}`);
-      router.refresh();
+      refresh();
       onSuccess?.();
     },
-    [router, onSuccess]
+    [loginWaiter, refresh, onSuccess]
   );
 
   const press = useCallback(

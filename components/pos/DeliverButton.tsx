@@ -3,10 +3,11 @@
 import { useTransition } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { markOrderServed } from "@/app/actions";
+import { usePosActions } from "./PosActions";
 
 /** Marca un pedido para llevar como entregado al cliente. */
 export function DeliverButton({ orderId, name }: { orderId: number; name: string }) {
+  const { markOrderServed } = usePosActions();
   const [pending, startTransition] = useTransition();
   return (
     <button

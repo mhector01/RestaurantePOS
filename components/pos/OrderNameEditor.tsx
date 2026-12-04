@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { Loader2, Pencil, Phone, UserRound } from "lucide-react";
 import { toast } from "sonner";
-import { setOrderName } from "@/app/actions";
+import { usePosActions } from "./PosActions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -23,6 +23,7 @@ export function OrderNameEditor({ tableId, orderId, name, phone, takeout = false
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState(name ?? "");
   const [tel, setTel] = useState(phone ?? "");
+  const { setOrderName } = usePosActions();
   const [pending, startTransition] = useTransition();
 
   const valid = !takeout || value.trim().length >= 2;

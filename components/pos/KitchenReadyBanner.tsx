@@ -3,7 +3,7 @@
 import { useTransition } from "react";
 import { BellRing, Check, ChefHat, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { markOrderServed, markTableServed } from "@/app/actions";
+import { usePosActions } from "./PosActions";
 
 interface Props {
   tableId: number;
@@ -15,6 +15,7 @@ interface Props {
 
 /** Avisa al mesero qué ya salió de cocina y qué sigue preparándose. */
 export function KitchenReadyBanner({ tableId, orderId, ready, pendingUnits }: Props) {
+  const { markOrderServed, markTableServed } = usePosActions();
   const [pending, startTransition] = useTransition();
 
   if (ready.length === 0 && pendingUnits === 0) return null;

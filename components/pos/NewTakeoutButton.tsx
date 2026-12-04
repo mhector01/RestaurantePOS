@@ -1,17 +1,16 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { Loader2, Phone, Plus, UserRound } from "lucide-react";
 import { toast } from "sonner";
-import { createTakeoutOrder } from "@/app/actions";
+import { usePosActions } from "./PosActions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 /** Abre un pedido para llevar pidiendo primero el nombre del cliente (obligatorio). */
 export function NewTakeoutButton({ className, label = "Nuevo pedido" }: { className?: string; label?: string }) {
-  const router = useRouter();
+  const { createTakeoutOrder, navigate } = usePosActions();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -25,7 +24,7 @@ export function NewTakeoutButton({ className, label = "Nuevo pedido" }: { classN
       const res = await createTakeoutOrder(name, phone);
       if (!res.success || !res.orderId) return void toast.error(res.error ?? "No se pudo crear el pedido");
       setOpen(false);
-      router.push(`/llevar/${res.orderId}`);
+      navigate(`/llevar/${res.orderId}`);
     });
 
   return (

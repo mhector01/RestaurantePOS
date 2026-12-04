@@ -1,9 +1,8 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import Link from "next/link";
 import { BellRing, Clock, LayoutGrid, Map as MapIcon, Plus, ShoppingBag, UserRound, UsersRound } from "lucide-react";
-import { enableCounter } from "@/app/actions";
+import { PosLink as Link, usePosActions } from "./PosActions";
 import { formatElapsed, formatMoney } from "@/lib/config";
 import { CELL, canvasSize, placeTables, type TableShape } from "@/lib/floor";
 import { FloorCanvas, TableShapeView, type TableTone } from "@/components/floor/FloorCanvas";
@@ -52,6 +51,7 @@ export function FloorPlan({
   const [view, setView] = useState<View>("plan");
   const [areaId, setAreaId] = useState<number | null>(areas[0]?.id ?? null);
   const [filter, setFilter] = useState<Filter>("all");
+  const { enableCounter } = usePosActions();
   const [pending, startTransition] = useTransition();
 
   const firstAreaId = areas[0]?.id ?? null;
