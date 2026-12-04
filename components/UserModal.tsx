@@ -14,20 +14,23 @@ interface User {
   name: string;
   pin: string;
   role?: string;
+  canHandleCash?: boolean;
 }
 
-export function UserModal({ user }: { user?: User }) {
+/** shifts: los turnos de caja están encendidos (se puede marcar como cajero). */
+export function UserModal({ user, shifts = false }: { user?: User; shifts?: boolean }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [name, setName] = useState("");
   const [pin, setPin] = useState("");
   const [manager, setManager] = useState(false);
+  const [cashier, setCashier] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pin.length !== 4) return toast.error("El PIN debe tener 4 números");
     setLoading(true);
-    const res = await saveUser(user?.id ?? null, name, pin, manager);
+    const res = await saveUser(user?.id ?? null, name, pin, manager, shifts ? cashier : undefined);
     setLoading(false);
     if (!res.success) return toast.error(res.error);
     toast.success(user ? "Datos actualizados" : "Persona registrada");
@@ -44,6 +47,7 @@ export function UserModal({ user }: { user?: User }) {
           setName(user?.name ?? "");
           setPin(user?.pin ?? "");
           setManager(user?.role === "ADMIN");
+          setCashier(user?.canHandleCash ?? false);
         }
         setOpen(v);
       }}
@@ -111,6 +115,23 @@ export function UserModal({ user }: { user?: User }) {
               </span>
             </span>
           </label>
+          {shifts && (
+            <label className="flex items-start gap-3 rounded-xl border p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={manager || cashier}
+                disabled={manager}
+                onChange={(e) => setCashier(e.target.checked)}
+                className="mt-0.5 size-5 accent-[var(--primary)]"
+              />
+              <span>
+                <span className="block text-sm font-medium">Cajero</span>
+                <span className="block text-xs text-muted-foreground">
+                  {manager ? "Los encargados siempre pueden manejar la caja." : "Abre y cierra turnos de caja y anota retiros y gastos."}
+                </span>
+              </span>
+            </label>
+          )}
           <Button type="submit" className="w-full h-12 rounded-xl text-base" disabled={loading}>
             {loading && <Loader2 className="animate-spin" />}
             Guardar

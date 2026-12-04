@@ -474,8 +474,11 @@ export async function enableCounter() {
 // PERSONAL (MESEROS)
 // ---------------------------------------------------------------------------
 
-/** Mesero o encargado. El encargado (rol ADMIN) autoriza descuentos y cortesías con su PIN. */
-export async function saveUser(id: number | null, name: string, pin: string, manager = false) {
+/**
+ * Mesero o encargado. El encargado (rol ADMIN) autoriza descuentos y cortesías con su PIN.
+ * cashier: abre y cierra turnos de caja (undefined = no se cambia).
+ */
+export async function saveUser(id: number | null, name: string, pin: string, manager = false, cashier?: boolean) {
   await requireAdmin();
   if (!/^\d{4}$/.test(pin)) return { success: false, error: "El PIN debe tener 4 números" };
   const role = manager ? "ADMIN" : "WAITER";
@@ -485,11 +488,11 @@ export async function saveUser(id: number | null, name: string, pin: string, man
   }
   const pinHash = await currentPinHash(pin);
   if (id) {
-    await prisma.user.update({ where: { id }, data: { name: name.trim(), pin, pinHash, role } });
+    await prisma.user.update({ where: { id }, data: { name: name.trim(), pin, pinHash, role, canHandleCash: cashier } });
   } else {
     const limit = await planLimitProblem("waiters");
     if (limit) return { success: false, error: limit };
-    await prisma.user.create({ data: { name: name.trim(), pin, pinHash, role } });
+    await prisma.user.create({ data: { name: name.trim(), pin, pinHash, role, canHandleCash: cashier ?? false } });
   }
   revalidatePath("/admin/usuarios");
   return { success: true };

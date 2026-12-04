@@ -11,33 +11,37 @@ datasource db {
 // ---------------------------------------------------------------------------
 
 model Restaurant {
-  id            Int       @id @default(autoincrement())
-  slug          String    @unique // Subdominio: <slug>.tudominio.com
-  name          String    @default("") // Vacío = se usa NEXT_PUBLIC_BUSINESS_NAME
-  address       String    @default("")
-  taxId         String    @default("") // RTN que se imprime en el ticket
-  phone         String    @default("") // Teléfono que se imprime en el ticket
-  logo          String? // Logo para recibos y facturas (archivo en el almacenamiento de fotos, ver lib/uploads.ts)
+  id              Int       @id @default(autoincrement())
+  slug            String    @unique // Subdominio: <slug>.tudominio.com
+  name            String    @default("") // Vacío = se usa NEXT_PUBLIC_BUSINESS_NAME
+  address         String    @default("")
+  taxId           String    @default("") // RTN que se imprime en el ticket
+  phone           String    @default("") // Teléfono que se imprime en el ticket
+  logo            String? // Logo para recibos y facturas (archivo en el almacenamiento de fotos, ver lib/uploads.ts)
   // Descuentos: hasta qué % puede aplicar un mesero sin autorización, y % de ley para tercera edad / discapacidad
-  discountLimit Int       @default(10)
-  seniorPercent Int       @default(25)
+  discountLimit   Int       @default(10)
+  seniorPercent   Int       @default(25)
   // Propina voluntaria: se sugiere en la pre-cuenta y se pregunta al cobrar (nunca se cobra sola)
-  tipEnabled    Boolean   @default(true)
-  tipPercent    Int       @default(10)
-  status        String    @default("ACTIVE") // ACTIVE o SUSPENDED
-  suspendedAt   DateTime?
-  notes         String    @default("") // Notas internas de la plataforma (contacto, plan, acuerdos…); el restaurante no las ve
+  tipEnabled      Boolean   @default(true)
+  tipPercent      Int       @default(10)
+  status          String    @default("ACTIVE") // ACTIVE o SUSPENDED
+  suspendedAt     DateTime?
+  notes           String    @default("") // Notas internas de la plataforma (contacto, plan, acuerdos…); el restaurante no las ve
   // Suscripción: plan contratado y hasta cuándo está pagado (null = sin vencimiento)
-  planId        Int?
-  plan          Plan?     @relation(fields: [planId], references: [id])
-  paidUntil     DateTime?
-  source        String    @default("PLATAFORMA") // PLATAFORMA (lo creó el equipo) o REGISTRO (se registró solo)
+  planId          Int?
+  plan            Plan?     @relation(fields: [planId], references: [id])
+  paidUntil       DateTime?
+  source          String    @default("PLATAFORMA") // PLATAFORMA (lo creó el equipo) o REGISTRO (se registró solo)
   // Modo sin conexión (aparatos que trabajan sin internet y sincronizan después). Lo enciende la plataforma.
-  offlineMode   Boolean   @default(false)
+  offlineMode     Boolean   @default(false)
   // Llave para el hash de los PIN (User.pinHash). Se copia a los aparatos para validar el PIN sin internet.
-  pinKey        String    @default(dbgenerated("replace((gen_random_uuid())::text, '-'::text, ''::text)"))
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  pinKey          String    @default(dbgenerated("replace((gen_random_uuid())::text, '-'::text, ''::text)"))
+  // Turnos de caja (docs/plan-turnos-caja.md). Apagado = cierre de caja de antes.
+  shiftsEnabled   Boolean   @default(false)
+  withdrawalLimit Float     @default(0) // Retiro o gasto de la caja sin PIN de administrador hasta este monto (0 = siempre pide)
+  blindClose      Boolean   @default(true) // Al cerrar, el cajero cuenta sin ver cuánto debería haber
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   areas                Area[]
   tables               Table[]
@@ -72,6 +76,9 @@ model Restaurant {
   devices              Device[]
   syncOperations       SyncOperation[]
   invoiceBlocks        InvoiceBlock[]
+  cashRegisters        CashRegister[]
+  cashShifts           CashShift[]
+  cashMovements        CashMovement[]
 }
 
 // Nuestras tablas
@@ -286,6 +293,8 @@ model Payment {
   invoices     Invoice[]
   saleLines    SaleLine[]
   discounts    PaymentDiscount[]
+  shiftId      Int? // Turno de caja en que se cobró (con turnos encendidos)
+  shift        CashShift?        @relation(fields: [shiftId], references: [id])
   createdAt    DateTime          @default(now())
 
   // Sin conexión: id creado por el aparato, qué aparato cobró y cuándo llegó al servidor
@@ -299,17 +308,22 @@ model Payment {
 }
 
 model User {
-  id           Int        @id @default(autoincrement())
-  restaurantId Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
-  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
-  name         String
-  pin          String // El PIN de 4 dígitos para que el mesero entre
+  id             Int            @id @default(autoincrement())
+  restaurantId   Int            @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant     Restaurant     @relation(fields: [restaurantId], references: [id])
+  name           String
+  pin            String // El PIN de 4 dígitos para que el mesero entre
   // sha256(Restaurant.pinKey + ":" + pin) en hex: lo que se copia a los aparatos sin conexión (ver lib/pin.ts)
-  pinHash      String?
-  role         String     @default("WAITER") // WAITER o ADMIN
-  orders       Order[]
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @default(now()) @updatedAt
+  pinHash        String?
+  role           String         @default("WAITER") // WAITER o ADMIN
+  canHandleCash  Boolean        @default(false) // Cajero: abre y cierra turnos (los ADMIN siempre pueden)
+  shiftsOpened   CashShift[]    @relation("ShiftOpenedBy")
+  shiftsClosed   CashShift[]    @relation("ShiftClosedBy")
+  cashMovements  CashMovement[] @relation("MovementUser")
+  cashAuthorized CashMovement[] @relation("MovementAuthorizedBy")
+  orders         Order[]
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @default(now()) @updatedAt
 
   @@unique([restaurantId, pin])
   @@unique([restaurantId, pinHash])
@@ -754,36 +768,39 @@ model PaymentDiscount {
 // ---------------------------------------------------------------------------
 
 model Expense {
-  id             Int        @id @default(autoincrement())
-  restaurantId   Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
-  restaurant     Restaurant @relation(fields: [restaurantId], references: [id])
+  id             Int            @id @default(autoincrement())
+  restaurantId   Int            @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant     Restaurant     @relation(fields: [restaurantId], references: [id])
   date           DateTime // Fecha del documento (factura o recibo)
   category       String // RENT, ELECTRICITY, WATER… (ver lib/expenses.ts)
   description    String
   supplierId     Int?
-  supplier       Supplier?  @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  supplierName   String     @default("") // Si no es un proveedor registrado
-  supplierRtn    String     @default("")
-  hasInvoice     Boolean    @default(true) // Factura con CAI: su ISV es crédito fiscal
-  invoiceNumber  String     @default("")
-  cai            String     @default("")
-  exempt         Float      @default(0) // Importe exento / sin ISV
-  taxable15      Float      @default(0)
-  taxable18      Float      @default(0)
-  isv15          Float      @default(0)
-  isv18          Float      @default(0)
+  supplier       Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  supplierName   String         @default("") // Si no es un proveedor registrado
+  supplierRtn    String         @default("")
+  hasInvoice     Boolean        @default(true) // Factura con CAI: su ISV es crédito fiscal
+  invoiceNumber  String         @default("")
+  cai            String         @default("")
+  exempt         Float          @default(0) // Importe exento / sin ISV
+  taxable15      Float          @default(0)
+  taxable18      Float          @default(0)
+  isv15          Float          @default(0)
+  isv18          Float          @default(0)
   total          Float
   method         String // REGISTER (de la caja del turno), CASH, TRANSFER, CARD, CHECK, CREDIT (por pagar)
-  paid           Boolean    @default(true)
+  paid           Boolean        @default(true)
   paidAt         DateTime?
-  registerClosed Boolean    @default(false) // Pagado de la caja y ya incluido en un cierre
+  registerClosed Boolean        @default(false) // Pagado de la caja y ya incluido en un cierre
+  shiftId        Int? // Pagado con el efectivo de este turno de caja
+  shift          CashShift?     @relation(fields: [shiftId], references: [id])
+  cashMovements  CashMovement[]
   attachment     String? // Foto de la factura (almacenamiento de fotos)
-  notes          String     @default("")
-  status         String     @default("ACTIVE") // ACTIVE o VOID
+  notes          String         @default("")
+  status         String         @default("ACTIVE") // ACTIVE o VOID
   voidReason     String?
   createdBy      String?
-  createdAt      DateTime   @default(now())
-  updatedAt      DateTime   @updatedAt
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
 
   @@index([restaurantId, date])
 }
@@ -795,20 +812,22 @@ model Expense {
 
 // Caja, tablet, teléfono o servidor local autorizado para trabajar sin internet
 model Device {
-  id               Int        @id @default(autoincrement())
-  restaurantId     Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
-  restaurant       Restaurant @relation(fields: [restaurantId], references: [id])
+  id               Int           @id @default(autoincrement())
+  restaurantId     Int           @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant       Restaurant    @relation(fields: [restaurantId], references: [id])
   name             String // "Caja 1", "Tablet terraza"
-  kind             String     @default("CAJA") // CAJA, MESERO, COCINA o SERVIDOR_LOCAL
-  canInvoice       Boolean    @default(false) // Cobra y factura: recibe bloques de números de factura
-  uid              String?    @db.Uuid // Lo genera el aparato al emparejarse
-  tokenHash        String?    @unique // Hash del token con que se autentica (el token solo lo guarda el aparato)
+  kind             String        @default("CAJA") // CAJA, MESERO, COCINA o SERVIDOR_LOCAL
+  canInvoice       Boolean       @default(false) // Cobra y factura: recibe bloques de números de factura
+  uid              String?       @db.Uuid // Lo genera el aparato al emparejarse
+  tokenHash        String?       @unique // Hash del token con que se autentica (el token solo lo guarda el aparato)
   pairingCodeHash  String? // Código de un solo uso para emparejar, mientras no se use
   pairingExpiresAt DateTime?
   lastSeenAt       DateTime?
   revokedAt        DateTime? // Dado de baja (perdido, dañado…): ya no puede sincronizar
-  createdAt        DateTime   @default(now())
-  updatedAt        DateTime   @default(now()) @updatedAt
+  registerId       Int? // Caja en la que cobra este aparato (turnos de caja)
+  register         CashRegister? @relation(fields: [registerId], references: [id], onDelete: SetNull)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @default(now()) @updatedAt
 
   orders         Order[]
   payments       Payment[]
@@ -861,4 +880,82 @@ model InvoiceBlock {
 
   @@index([restaurantId, deviceId])
   @@index([rangeId])
+}
+
+// ---------------------------------------------------------------------------
+// TURNOS DE CAJA (ver docs/plan-turnos-caja.md). Solo se usan si Restaurant.shiftsEnabled.
+// ---------------------------------------------------------------------------
+
+// Caja física donde se cobra ("Caja principal", "Barra"). Un restaurante con una sola no la ve.
+model CashRegister {
+  id           Int         @id @default(autoincrement())
+  restaurantId Int         @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant   Restaurant  @relation(fields: [restaurantId], references: [id])
+  name         String
+  active       Boolean     @default(true)
+  position     Int         @default(0)
+  shifts       CashShift[]
+  devices      Device[]
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@unique([restaurantId, name])
+}
+
+// Turno de una caja: se abre con un fondo y se cierra contando el efectivo por total.
+// Solo puede haber un turno OPEN por caja (índice único parcial en la migración).
+model CashShift {
+  id           Int            @id @default(autoincrement())
+  restaurantId Int            @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant   Restaurant     @relation(fields: [restaurantId], references: [id])
+  registerId   Int
+  register     CashRegister   @relation(fields: [registerId], references: [id])
+  status       String         @default("OPEN") // OPEN o CLOSED
+  openingCash  Float // Fondo inicial
+  openedById   Int?
+  openedBy     User?          @relation("ShiftOpenedBy", fields: [openedById], references: [id], onDelete: SetNull)
+  openedByName String // Copia del nombre, por si la persona se borra después
+  openedAt     DateTime       @default(now())
+  closedById   Int?
+  closedBy     User?          @relation("ShiftClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
+  closedByName String?
+  closedAt     DateTime?
+  expectedCash Float? // Lo que debía haber en el cajón al cerrar
+  countedCash  Float? // Lo que se contó (por total)
+  difference   Float? // contado − esperado: negativo = faltante, positivo = sobrante
+  closeNote    String         @default("")
+  payments     Payment[]
+  expenses     Expense[]
+  movements    CashMovement[]
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@index([restaurantId, openedAt])
+  @@index([registerId, status])
+}
+
+// Salida o entrada de efectivo durante el turno. No se borra: se anula con motivo.
+model CashMovement {
+  id               Int        @id @default(autoincrement())
+  restaurantId     Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant       Restaurant @relation(fields: [restaurantId], references: [id])
+  shiftId          Int
+  shift            CashShift  @relation(fields: [shiftId], references: [id])
+  type             String // WITHDRAWAL (retiro), EXPENSE (gasto), DEPOSIT (entrada de cambio), TIP_PAYOUT (propinas entregadas)
+  amount           Float // Siempre positivo; el tipo dice si entra o sale
+  reason           String
+  userId           Int?
+  user             User?      @relation("MovementUser", fields: [userId], references: [id], onDelete: SetNull)
+  userName         String
+  authorizedById   Int?
+  authorizedBy     User?      @relation("MovementAuthorizedBy", fields: [authorizedById], references: [id], onDelete: SetNull)
+  authorizedByName String? // Quien dio su PIN (si el monto pasó del límite)
+  expenseId        Int? // Gasto creado en Gastos para este movimiento
+  expense          Expense?   @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+  status           String     @default("ACTIVE") // ACTIVE o VOID
+  voidReason       String?
+  createdAt        DateTime   @default(now())
+
+  @@index([restaurantId, createdAt])
+  @@index([shiftId])
 }

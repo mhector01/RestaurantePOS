@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CreditCard, KeyRound, Store, UserRoundCog, WifiOff } from "lucide-react";
+import { CreditCard, KeyRound, Store, UserRoundCog, Wallet, WifiOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const TABS = [
   { href: "/admin/ajustes", label: "Negocio", Icon: Store },
+  { href: "/admin/ajustes/caja", label: "Caja", Icon: Wallet },
   { href: "/admin/ajustes/cuentas", label: "Acceso al panel", Icon: KeyRound },
   { href: "/admin/ajustes/suscripcion", label: "Suscripción", Icon: CreditCard },
   { href: "/admin/ajustes/sin-conexion", label: "Sin conexión", Icon: WifiOff },
