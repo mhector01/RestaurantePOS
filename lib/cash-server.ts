@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import prisma from "@/lib/prisma";
 import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
 import { OpError, type Tx } from "@/lib/ops/db";
+import { shiftSummary } from "@/lib/shift-summary";
 
 /** Cookie con la caja elegida en este navegador (solo hace falta si hay más de una caja). */
 export const REGISTER_COOKIE = "ristemo_register";
@@ -16,6 +17,12 @@ export interface CashState {
   withdrawalLimit: number;
   /** Movimientos del turno abierto, del más reciente al más antiguo. */
   movements: CashMovementRow[];
+  /** Cierre ciego: no se muestra el esperado antes de contar. */
+  blindClose: boolean;
+  /** Efectivo esperado del turno abierto (null con cierre ciego). */
+  expectedCash: number | null;
+  /** Cuentas abiertas con productos (se avisa al cerrar). */
+  openAccounts: number;
 }
 
 export interface CashMovementRow {
@@ -50,7 +57,7 @@ function activeRegisters() {
 /** Lo que el punto de venta necesita saber de la caja. */
 export async function cashState(): Promise<CashState> {
   const restaurant = await getRestaurant();
-  if (!restaurant?.shiftsEnabled) return { enabled: false, registers: [], register: null, shift: null, withdrawalLimit: 0, movements: [] };
+  if (!restaurant?.shiftsEnabled) return { enabled: false, registers: [], register: null, shift: null, withdrawalLimit: 0, movements: [], blindClose: true, expectedCash: null, openAccounts: 0 };
   const registers = await activeRegisters();
   const register = await currentRegister(registers);
   const shift = register
@@ -66,6 +73,8 @@ export async function cashState(): Promise<CashState> {
         select: { id: true, type: true, amount: true, reason: true, userName: true, authorizedByName: true, status: true, voidReason: true, createdAt: true },
       })
     : [];
+  const expectedCash = shift && !restaurant.blindClose ? ((await shiftSummary(shift.id))?.expectedCash ?? null) : null;
+  const openAccounts = shift ? await prisma.order.count({ where: { status: "OPEN", items: { some: {} } } }) : 0;
   return {
     enabled: true,
     registers,
@@ -73,6 +82,9 @@ export async function cashState(): Promise<CashState> {
     shift: shift ? { ...shift, openedAt: shift.openedAt.toISOString() } : null,
     withdrawalLimit: restaurant.withdrawalLimit,
     movements: movements.map((m) => ({ ...m, createdAt: m.createdAt.toISOString() })),
+    blindClose: restaurant.blindClose,
+    expectedCash,
+    openAccounts,
   };
 }
 

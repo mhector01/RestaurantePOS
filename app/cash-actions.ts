@@ -9,6 +9,7 @@ import { requireAdmin } from "@/lib/session";
 import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
 import { DEFAULT_REGISTER_NAME, MOVEMENT_LABEL, canHandleCash, movementSign } from "@/lib/cash";
 import { lockOpenShift } from "@/lib/cash-movements";
+import { shiftSummary } from "@/lib/shift-summary";
 import { EXPENSE_CATEGORY_LABEL } from "@/lib/expenses";
 import { OpError, runOp } from "@/lib/ops/db";
 import { REGISTER_COOKIE, currentRegister } from "@/lib/cash-server";
@@ -295,4 +296,84 @@ export async function voidCashMovement(id: number, rawReason: string, pin?: stri
   revalidatePath("/", "layout");
   revalidatePath("/admin/gastos");
   return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// PUNTO DE VENTA: cierre del turno (por total)
+// ---------------------------------------------------------------------------
+
+/**
+ * Cierra el turno de la caja de este navegador con el efectivo contado (un solo total).
+ * Guarda el esperado y la diferencia (negativa = faltante, positiva = sobrante).
+ * Sin cierre ciego, si no cuadra pide una nota; con cierre ciego la nota es opcional.
+ * Lo cierra un cajero o encargado (si quien tiene la sesión no lo es, con el PIN de uno).
+ */
+export async function closeShift(input: { countedCash: number; note?: string; pin?: string }): Promise<Result & { shiftId?: number }> {
+  const restaurant = await getRestaurant();
+  if (!restaurant?.shiftsEnabled) return { success: false, error: "Los turnos de caja están apagados" };
+  const session = await posUser();
+  if (!session) return { success: false, error: "Entra con tu PIN primero" };
+  const register = await currentRegister();
+  if (!register) return { success: false, error: "Elige primero en qué caja estás" };
+  const counted = Math.round(Number(input.countedCash) * 100) / 100;
+  if (!(counted >= 0 && counted <= 100_000_000)) return { success: false, error: "Escribe el efectivo contado (0 o más)" };
+  const note = clean(input.note, 300);
+
+  let who = session;
+  if (input.pin) {
+    const r = await userByPin(input.pin);
+    if ("error" in r) return { success: false, error: r.error };
+    who = r.user;
+  }
+  if (!canHandleCash(who)) {
+    return { success: false, error: input.pin ? `${who.name} no es cajero ni encargado` : "Solo un cajero o encargado puede cerrar el turno: pide su PIN" };
+  }
+
+  try {
+    const shiftId = await runOp(async (tx) => {
+      const rid = await currentRestaurantId();
+      // FOR UPDATE: espera a que terminen los cobros y movimientos en curso (toman el turno con FOR SHARE)
+      const rows = await tx.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "CashShift" WHERE "registerId" = ${register.id} AND "restaurantId" = ${rid} AND status = 'OPEN' FOR UPDATE`;
+      const id = rows[0]?.id;
+      if (!id) throw new OpError("Esta caja no tiene turno abierto");
+      const summary = await shiftSummary(id, tx);
+      const expected = summary!.expectedCash;
+      const difference = Math.round((counted - expected) * 100) / 100;
+      // Con cierre ciego no se pide la nota: pedirla delataría que no cuadra (se recontaría hasta cuadrar)
+      if (difference !== 0 && !restaurant.blindClose && note.length < 3) {
+        throw new OpError("NOTE_REQUIRED");
+      }
+      await tx.cashShift.update({
+        where: { id },
+        data: {
+          status: "CLOSED",
+          closedById: who.id,
+          closedByName: who.name,
+          closedAt: new Date(),
+          expectedCash: expected,
+          countedCash: counted,
+          difference,
+          closeNote: note,
+        },
+      });
+      // Los gastos de la caja de este turno ya entraron en un cierre (el panel no deja cambiarles el monto)
+      await tx.expense.updateMany({ where: { shiftId: id }, data: { registerClosed: true } });
+      // Cuentas cobradas por completo en este turno: pasan a cerradas (como en el cierre de antes)
+      await tx.order.updateMany({
+        where: { status: "PAID", payments: { some: { shiftId: id }, every: { shiftId: id } } },
+        data: { status: "CLOSED" },
+      });
+      return id;
+    });
+    revalidatePath("/", "layout");
+    revalidatePath("/admin/gastos");
+    return { success: true, shiftId };
+  } catch (e) {
+    if (e instanceof OpError) {
+      if (e.message === "NOTE_REQUIRED") return { success: false, error: "El efectivo no cuadra: escribe una nota (qué pasó)" };
+      return { success: false, error: e.message };
+    }
+    throw e;
+  }
 }

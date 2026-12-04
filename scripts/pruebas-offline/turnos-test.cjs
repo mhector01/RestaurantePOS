@@ -103,7 +103,31 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FALLA") + " " + m); if (!c) f
     ok((await db.cashMovement.count({ where: { expenseId: exp.id, status: "ACTIVE" } })) === 0, "anular el gasto anula su movimiento");
     await db.cashShift.update({ where: { id: shift2.id }, data: { status: "CLOSED", closedAt: new Date() } });
 
-    // 6. Turnos apagados: se cobra como siempre, sin turno
+    // 6. Resumen del turno: efectivo esperado = fondo + ventas y propinas en efectivo + entradas − salidas
+    const { shiftSummary } = await jiti.import("@/lib/shift-summary");
+    const shift3 = await db.cashShift.create({ data: { restaurantId: 1, registerId: register.id, openingCash: 500, openedByName: "Prueba" } });
+    const o3 = await db.order.create({ data: { restaurantId: 1, tableId: table.id, status: "PAID" } });
+    const pay3 = (data) => db.payment.create({ data: { restaurantId: 1, orderId: o3.id, shiftId: shift3.id, ...data } });
+    await pay3({ amount: 200, tip: 20, method: "CASH" }); // efectivo 200 + propina 20
+    await pay3({ amount: 300, tip: 0, method: "CARD" }); // tarjeta
+    await pay3({ amount: 100, tip: 0, method: "TRANSFER" }); // transferencia
+    await pay3({ amount: 150, tip: 0, method: "MIXED", cardAmount: 50, mixedWith: "CARD" }); // 100 efectivo + 50 tarjeta
+    const mv3 = (type, amount, status = "ACTIVE") => db.cashMovement.create({ data: { restaurantId: 1, shiftId: shift3.id, type, amount, reason: "prueba", userName: "Prueba", status } });
+    await mv3("WITHDRAWAL", 100);
+    await mv3("EXPENSE", 40);
+    await mv3("DEPOSIT", 60);
+    await mv3("TIP_PAYOUT", 20);
+    await mv3("WITHDRAWAL", 999, "VOID"); // anulado: no cuenta
+    const sum = await r1(() => shiftSummary(shift3.id));
+    ok(sum.sales.cash === 300 && sum.sales.card === 350 && sum.sales.transfer === 100 && sum.sales.total === 750, "ventas por forma de pago " + JSON.stringify(sum.sales));
+    ok(sum.counts.MIXED === 1 && sum.counts.total === 4, "cuenta los cobros por forma de pago");
+    // 500 + 300 + 20 + 60 − 100 − 40 − 20 = 720
+    ok(sum.expectedCash === 720, "efectivo esperado " + sum.expectedCash);
+    await db.cashShift.update({ where: { id: shift3.id }, data: { status: "CLOSED", closedAt: new Date(), expectedCash: 720, countedCash: 700, difference: -20 } });
+    await db.cashMovement.create({ data: { restaurantId: 1, shiftId: shift3.id, type: "DEPOSIT", amount: 1000, reason: "después", userName: "Prueba" } });
+    ok((await r1(() => shiftSummary(shift3.id))).expectedCash === 720, "un turno cerrado conserva su esperado");
+
+    // 7. Turnos apagados: se cobra como siempre, sin turno
     await db.restaurant.update({ where: { id: 1 }, data: { shiftsEnabled: false } });
     o = await newOrder();
     r = await tryCharge({ waiterId: null, registerId: null }, { orderId: o.id, mesaId: table.id, method: "CASH" });

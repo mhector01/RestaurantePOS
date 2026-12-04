@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Loader2, Wallet } from "lucide-react";
+import { Loader2, Lock, Wallet } from "lucide-react";
 import { chooseRegister, openShift } from "@/app/cash-actions";
 import type { CashState } from "@/lib/cash-server";
 import { callAction } from "@/lib/client-action";
@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { CashMovements } from "@/components/pos/CashMovements";
+import { CloseShiftForm } from "@/components/pos/CloseShiftForm";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("es-HN", { hour: "numeric", minute: "2-digit" });
 
@@ -27,6 +28,7 @@ export function CashChip({ state, canOpen, isManager = false }: { state: CashSta
   const [cash, setCash] = useState("");
   const [pin, setPin] = useState("");
   const [changing, setChanging] = useState(false);
+  const [closing, setClosing] = useState(false);
 
   if (!state.enabled) return null;
   const { register, shift, registers } = state;
@@ -78,7 +80,10 @@ export function CashChip({ state, canOpen, isManager = false }: { state: CashSta
         open={open}
         onOpenChange={(v) => {
           setOpen(v);
-          if (!v) setChanging(false);
+          if (!v) {
+            setChanging(false);
+            setClosing(false);
+          }
         }}
       >
         <DialogContent className="sm:max-w-sm rounded-3xl">
@@ -88,7 +93,7 @@ export function CashChip({ state, canOpen, isManager = false }: { state: CashSta
               {choosing
                 ? "Este aparato cobrará en la caja que elijas. Se recuerda para la próxima vez."
                 : shift
-                  ? `Turno abierto por ${shift.openedByName} a las ${time(shift.openedAt)}.`
+                  ? `Turno abierto por ${shift.openedByName} · ${time(shift.openedAt)}`
                   : "Para cobrar, primero abre el turno contando el efectivo con que empieza la caja."}
             </DialogDescription>
           </DialogHeader>
@@ -107,6 +112,8 @@ export function CashChip({ state, canOpen, isManager = false }: { state: CashSta
                 </Button>
               ))}
             </div>
+          ) : shift && closing ? (
+            <CloseShiftForm expectedCash={state.expectedCash} openAccounts={state.openAccounts} canClose={canOpen} onBack={() => setClosing(false)} />
           ) : shift ? (
             <div className="space-y-4">
               <div className="rounded-xl border p-4 flex items-center justify-between">
@@ -114,11 +121,16 @@ export function CashChip({ state, canOpen, isManager = false }: { state: CashSta
                 <span className="font-semibold tabular">{formatMoney(shift.openingCash)}</span>
               </div>
               <CashMovements movements={state.movements} withdrawalLimit={state.withdrawalLimit} canHandle={canOpen} isManager={isManager} />
-              {registers.length > 1 && (
-                <Button variant="outline" className="w-full h-11 rounded-xl" onClick={() => setChanging(true)}>
-                  Cambiar de caja
+              <div className="grid gap-2">
+                <Button variant="secondary" className="w-full h-11 rounded-xl" onClick={() => setClosing(true)}>
+                  <Lock /> Cerrar turno
                 </Button>
-              )}
+                {registers.length > 1 && (
+                  <Button variant="outline" className="w-full h-11 rounded-xl" onClick={() => setChanging(true)}>
+                    Cambiar de caja
+                  </Button>
+                )}
+              </div>
             </div>
           ) : (
             <form onSubmit={submit} className="space-y-4">
