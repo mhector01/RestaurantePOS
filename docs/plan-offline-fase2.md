@@ -100,4 +100,5 @@ Cada uno en su PR, fuera de horas de servicio. **Ninguno necesita migración.**
 
 - **Consulta fiscal** (viene de la fase 1): bloques dentro de un mismo rango o un punto de emisión por caja. No bloquea los despliegues 1 a 3; sí el 4 en producción.
 - **Impresora.** La impresión es la del navegador, que funciona sin internet. Si alguna caja imprime por otro medio, avisar.
-- **Abonos en el snapshot (para el despliegue 4).** Las cuentas abiertas del snapshot no traen lo ya abonado: sin conexión se ve el total completo de una cuenta con pagos parciales. Antes de cobrar sin conexión hay que agregar los abonos al snapshot (cambio en `lib/sync/snapshot.ts`, sin migración).
+- ~~Abonos en el snapshot~~: resuelto en el despliegue 4 (`openOrders[].payments`).
+- **Sin números apartados.** Si la caja se queda sin números (o vence el rango) cobra igual y avisa; al subir el cobro el servidor emite la factura con el rango vigente. La caja no imprime factura en ese caso, solo el ticket.

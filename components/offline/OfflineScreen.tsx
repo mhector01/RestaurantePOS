@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { CloudOff, Loader2, RefreshCw, ShieldCheck, Wifi } from "lucide-react";
 import { getStoredDevice, getStoredSnapshot, isPairedHint, pendingOperations, type StoredSnapshot } from "@/lib/offline/device";
 import type { LocalState } from "@/lib/offline/local-ops";
-import { loadLocalState, resetFromSnapshot } from "@/lib/offline/queue";
+import type { LocalPayment } from "@/lib/offline/local-charge";
+import { loadLocalState, loadPayments, resetFromSnapshot } from "@/lib/offline/queue";
 import { invoiceNumbersLeft, needsInvoices } from "@/lib/offline/sync";
 import { OfflineApp } from "./OfflineApp";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,7 @@ async function serverReachable() {
 
 type Loaded =
   | { kind: "loading" }
-  | { kind: "app"; snapshot: StoredSnapshot; state: LocalState; pending: number }
+  | { kind: "app"; snapshot: StoredSnapshot; state: LocalState; pending: number; payments: LocalPayment[] }
   | { kind: "notice"; snapshot: StoredSnapshot | null; pending: number; notCashier: boolean };
 
 /** Lo guardado en el aparato. Solo una caja emparejada con copia puede seguir atendiendo. */
@@ -39,7 +40,7 @@ async function loadDevice(): Promise<Loaded> {
   if (!device || !snapshot) return { kind: "notice", snapshot: snapshot ?? null, pending, notCashier: false };
   if (device.device.kind !== "CAJA") return { kind: "notice", snapshot, pending, notCashier: true };
   if (pending === 0) await resetFromSnapshot(snapshot);
-  return { kind: "app", snapshot, state: await loadLocalState(), pending };
+  return { kind: "app", snapshot, state: await loadLocalState(), pending, payments: await loadPayments() };
 }
 
 /**
@@ -55,7 +56,11 @@ export function OfflineScreen() {
       .catch(() => setLoaded({ kind: "notice", snapshot: null, pending: 0, notCashier: false }));
   }, []);
 
-  if (loaded.kind === "app") return <OfflineApp snapshot={loaded.snapshot} initialState={loaded.state} initialPending={loaded.pending} />;
+  if (loaded.kind === "app") {
+    return (
+      <OfflineApp snapshot={loaded.snapshot} initialState={loaded.state} initialPending={loaded.pending} initialPayments={loaded.payments} />
+    );
+  }
   return <OfflineNotice loaded={loaded} />;
 }
 

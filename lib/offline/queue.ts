@@ -4,6 +4,7 @@
 // Cada cambio guarda las dos cosas en una sola transacción: nunca queda una sin la otra.
 import { idbDelete, idbGetAll, idbTransaction } from "./idb";
 import { errorText, pendingOperations, syncFetch, type StoredSnapshot } from "./device";
+import type { LocalPayment } from "./local-charge";
 import { stateFromSnapshot, type LocalOrder, type LocalState, type QueuedOp } from "./local-ops";
 
 interface QueueRow extends QueuedOp {
@@ -17,13 +18,33 @@ export async function loadLocalState(): Promise<LocalState> {
   return { orders: await idbGetAll<LocalOrder>("orders") };
 }
 
-/** Guarda el estado nuevo y encola sus operaciones. */
-export async function commitLocal(state: LocalState, ops: QueuedOp[]) {
-  await idbTransaction(["orders", "queue"], (s) => {
+/** Guarda el estado nuevo, encola sus operaciones y, si hubo cobro, el pago para reimprimirlo. */
+export async function commitLocal(state: LocalState, ops: QueuedOp[], payment?: LocalPayment) {
+  await idbTransaction(["orders", "queue", "invoices"], (s) => {
     s.orders.clear();
     for (const o of state.orders) s.orders.put(o);
     for (const op of ops) s.queue.add(op);
+    if (payment) s.invoices.put(payment);
   });
+}
+
+/** Cobros hechos sin conexión en este aparato (los últimos días), del más nuevo al más viejo. */
+export async function loadPayments(keepDays = 3): Promise<LocalPayment[]> {
+  const all = await idbGetAll<LocalPayment>("invoices");
+  const limit = Date.now() - keepDays * 86_400_000;
+  // Con algo por subir no se borra nada: esos cobros cuidan que no se repita un número de factura.
+  const old = (await pendingOperations()) > 0 ? [] : all.filter((p) => new Date(p.createdAt).getTime() < limit);
+  for (const p of old) await idbDelete("invoices", p.uid);
+  return all.filter((p) => !old.includes(p)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** Último número de factura usado sin conexión, por bloque. */
+export function usedByBlock(payments: LocalPayment[]) {
+  const used: Record<number, number> = {};
+  for (const p of payments) {
+    if (p.usedInvoice) used[p.usedInvoice.blockId] = Math.max(used[p.usedInvoice.blockId] ?? 0, p.usedInvoice.sequence);
+  }
+  return used;
 }
 
 /**
