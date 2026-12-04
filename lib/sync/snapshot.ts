@@ -98,7 +98,7 @@ async function catalog() {
   };
 }
 
-/** Cuentas abiertas, con lo pedido y lo que está en cocina. */
+/** Cuentas abiertas, con lo pedido, lo que está en cocina y lo ya abonado (cuenta dividida). */
 function openOrders() {
   return prisma.order.findMany({
     where: { status: "OPEN" },
@@ -122,6 +122,7 @@ function openOrders() {
         },
       },
       kitchenItems: { select: { productId: true, quantity: true, status: true } },
+      payments: { select: { amount: true } },
     },
   });
 }

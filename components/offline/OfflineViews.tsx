@@ -2,11 +2,15 @@
 
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ChefHat, ChevronRight, Clock, Loader2, Phone, ShoppingBag } from "lucide-react";
-import { formatElapsed, formatMoney } from "@/lib/config";
+import { ArrowLeft, ChefHat, ChevronRight, Clock, FileText, Loader2, Phone, Printer, ReceiptText, ShoppingBag } from "lucide-react";
+import { PAYMENT_LABEL, formatElapsed, formatMoney } from "@/lib/config";
+import { paymentText } from "@/lib/payments";
 import { normalizeShape } from "@/lib/floor";
 import { printWhenReady } from "@/lib/print";
 import type { Catalog, StoredSnapshot } from "@/lib/offline/device";
+import type { LocalPayment } from "@/lib/offline/local-charge";
+import { TicketPrint } from "@/components/TicketPrint";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import * as L from "@/lib/offline/local-ops";
 import { FloorPlan, type FloorTable } from "@/components/pos/FloorPlan";
 import { KitchenReadyBanner } from "@/components/pos/KitchenReadyBanner";
@@ -33,7 +37,17 @@ function partsDetail(catalog: Catalog, parts: L.LocalPart[]) {
 // Mesas
 // ---------------------------------------------------------------------------
 
-export function OfflineFloor({ catalog, state, waiter }: { catalog: Catalog; state: L.LocalState; waiter: Waiter }) {
+export function OfflineFloor({
+  catalog,
+  state,
+  waiter,
+  payments,
+}: {
+  catalog: Catalog;
+  state: L.LocalState;
+  waiter: Waiter;
+  payments: LocalPayment[];
+}) {
   const tables: FloorTable[] = catalog.tables.map((t) => {
     const order = L.openOrderOfTable(state, t.id);
     const items = order ? L.orderUnits(order) : 0;
@@ -74,6 +88,7 @@ export function OfflineFloor({ catalog, state, waiter }: { catalog: Catalog; sta
             <p className="font-semibold leading-tight truncate">{catalog.business.name}</p>
             <p className="text-xs text-muted-foreground">Punto de venta · sin conexión</p>
           </div>
+          <OfflinePayments payments={payments} />
           <WaiterChip name={waiter.name} dark />
         </div>
       </header>
@@ -306,7 +321,7 @@ export function OfflineOrder({
         }))}
         categories={catalog.categories.map((c) => ({ id: c.id, name: c.name }))}
         items={items}
-        paid={0}
+        paid={order?.paid ?? 0}
         soldOut={snapshot.outOfStock}
         invoicing={catalog.fiscal.enabled}
         discountRules={{ limit: catalog.rules.discountLimit, seniorPercent: catalog.rules.seniorPercent }}
@@ -341,5 +356,73 @@ function KitchenTicket({ title, waiter, lines, catalog }: { title: string; waite
       <div className="border-t border-dashed border-black mt-2 pt-1 text-center">Sin conexión · cobrar en caja</div>
     </div>,
     document.body
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Cobros hechos sin conexión (reimprimir)
+// ---------------------------------------------------------------------------
+
+function OfflinePayments({ payments }: { payments: LocalPayment[] }) {
+  const [open, setOpen] = useState(false);
+  const [printing, setPrinting] = useState<LocalPayment | null>(null);
+  if (payments.length === 0) return null;
+
+  const reprint = async (p: LocalPayment) => {
+    setPrinting(p);
+    await printWhenReady();
+    setPrinting(null);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="h-11 px-3 rounded-full border border-white/10 bg-white/5 text-sm font-medium inline-flex items-center gap-1.5 text-ink-300 hover:text-white hover:bg-white/10"
+        title="Cobros hechos sin conexión"
+      >
+        <ReceiptText className="size-4" /> <span className="hidden sm:inline">Cobros</span> {payments.length}
+      </button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg rounded-2xl max-h-[85dvh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>Cobros sin conexión</DialogTitle>
+            <DialogDescription>Los de los últimos días en esta caja. Se pueden reimprimir como copia.</DialogDescription>
+          </DialogHeader>
+          <ul className="divide-y rounded-xl border overflow-y-auto">
+            {payments.map((p) => (
+              <li key={p.uid} className="flex items-center gap-3 px-3 py-2.5">
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium truncate">
+                    {p.order.table.number === 0 ? `Para llevar · ${p.order.name ?? ""}` : `Mesa ${p.order.table.number}`} ·{" "}
+                    {formatMoney(p.amount + (p.tip ?? 0))}
+                  </p>
+                  <p className="text-xs text-muted-foreground truncate">
+                    {new Date(p.createdAt).toLocaleTimeString("es-HN", { hour: "numeric", minute: "2-digit" })} ·{" "}
+                    {paymentText(p, formatMoney, PAYMENT_LABEL)}
+                    {p.invoice && (
+                      <span className="inline-flex items-center gap-1">
+                        {" "}
+                        · <FileText className="size-3" /> {p.invoice.number}
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => reprint(p)}
+                  disabled={!!printing}
+                  className="h-9 px-3 rounded-lg border text-sm inline-flex items-center gap-1.5 hover:bg-muted disabled:opacity-60"
+                >
+                  <Printer className="size-4" /> Copia
+                </button>
+              </li>
+            ))}
+          </ul>
+        </DialogContent>
+      </Dialog>
+      {printing && <TicketPrint payment={printing} copy />}
+    </>
   );
 }

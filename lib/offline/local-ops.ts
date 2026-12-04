@@ -36,6 +36,8 @@ export interface LocalOrder {
   phone: string | null;
   userId: number | null;
   createdAt: string;
+  /** Lo ya abonado en pagos anteriores (cuenta dividida), sin propina. */
+  paid: number;
   lines: LocalLine[];
   kitchen: LocalKitchen[];
 }
@@ -78,6 +80,7 @@ export function stateFromSnapshot(s: Snapshot, catalog: Catalog): LocalState {
         phone: o.phone,
         userId: o.userId,
         createdAt: o.createdAt,
+        paid: Math.round((o.payments ?? []).reduce((s, p) => s + p.amount, 0) * 100) / 100,
         lines: o.items.map((i) => ({
           id: lineId++,
           productId: i.productId,
@@ -145,6 +148,7 @@ function newOrder(s: LocalState, ctx: OpCtx, data: Pick<LocalOrder, "tableId" | 
     id: nextOrderId(s),
     userId: ctx.waiterId,
     createdAt: (ctx.now ?? new Date()).toISOString(),
+    paid: 0,
     lines: [],
     kitchen: [],
   };
@@ -221,9 +225,12 @@ function kitchenRemoveLine(o: LocalOrder, line: Pick<LocalLine, "productId" | "p
   else kitchenRemove(o, line.productId, qty);
 }
 
-/** Cuenta sin productos: la de mesa se cierra; la de para llevar se conserva (tiene el nombre del cliente). */
+/**
+ * Cuenta sin productos: la de mesa se cierra; la de para llevar se conserva (tiene el nombre del cliente)
+ * salvo que ya tenga abonos, que entonces queda pagada (como settleEmptyOrder del servidor).
+ */
 function settleEmpty(s: LocalState, o: LocalOrder) {
-  if (o.lines.length > 0 || o.takeout) return;
+  if (o.lines.length > 0 || (o.takeout && o.paid === 0)) return;
   s.orders = s.orders.filter((x) => x !== o);
 }
 
@@ -376,6 +383,7 @@ export function createTakeout(
 export function cancelTakeout(state: LocalState, ctx: OpCtx, orderId: number): Outcome {
   const order = state.orders.find((o) => o.id === orderId);
   if (!order) return { state, ops: [] };
+  if (order.paid > 0) return { error: "El pedido ya tiene pagos registrados; no se puede cancelar." };
   const s = clone(state);
   s.orders = s.orders.filter((o) => o.id !== orderId);
   return { state: s, ops: [makeOp(ctx, "order.cancelTakeout", { orderUid: order.uid })] };

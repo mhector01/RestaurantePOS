@@ -7,7 +7,8 @@ import { CloudOff, Loader2, RefreshCw, TriangleAlert, Wifi } from "lucide-react"
 import { hashPinHex } from "@/lib/offline/pin";
 import { DeviceGoneError, type StoredSnapshot } from "@/lib/offline/device";
 import * as L from "@/lib/offline/local-ops";
-import { commitLocal, loadLocalState, pushQueue, resetFromSnapshot, type PushResult } from "@/lib/offline/queue";
+import { chargeLocal, type ChargeRequest, type LocalPayment } from "@/lib/offline/local-charge";
+import { commitLocal, loadLocalState, pushQueue, resetFromSnapshot, usedByBlock, type PushResult } from "@/lib/offline/queue";
 import { refreshSnapshot } from "@/lib/offline/sync";
 import { PinPad } from "@/components/PinPad";
 import { PosActionsProvider, type PosActions } from "@/components/pos/PosActions";
@@ -16,7 +17,6 @@ import { OfflineFloor, OfflineOrder, OfflineTakeouts, type Waiter } from "./Offl
 
 const WAITER_KEY = "ristemo-offline-mesero";
 const CHECK_EVERY_MS = 10_000;
-const NOT_YET = "Cobrar sin conexión todavía no está disponible. Anota el cobro en papel y cóbralo en el sistema cuando vuelva el internet.";
 
 export type View = { name: "floor" } | { name: "takeouts" } | { name: "order"; tableId: number; orderId?: number };
 
@@ -62,14 +62,16 @@ type Connection =
   | { kind: "error"; message: string };
 
 /**
- * Fase 2, despliegue 3: la caja sigue atendiendo sin internet. Arma las mismas pantallas de siempre
+ * Fase 2: la caja sigue atendiendo y cobrando sin internet. Arma las mismas pantallas de siempre
  * (FloorPlan, OrderWorkspace…) con los datos del aparato y les da, por PosActionsProvider, acciones
  * que guardan en el aparato (lib/offline/local-ops.ts) y encolan lo que hay que subir.
  */
-export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPending }: {
+export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPending, initialPayments }: {
   snapshot: StoredSnapshot;
   initialState: L.LocalState;
   initialPending: number;
+  /** Cobros hechos sin conexión (para reimprimir y no repetir números de factura). */
+  initialPayments: LocalPayment[];
 }) {
   const [snapshot, setSnapshot] = useState(initialSnapshot);
   const [local, setLocal] = useState(initialState);
@@ -77,6 +79,9 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
   const [waiter, setWaiter] = useState<Waiter | null>(() => readWaiter(initialSnapshot));
   const [view, setView] = useState<View>(() => viewFromPath(backTarget()) ?? { name: "floor" });
   const [connection, setConnection] = useState<Connection>({ kind: "offline" });
+  const [payments, setPayments] = useState(initialPayments);
+  const paymentsRef = useRef(initialPayments);
+  const snapshotRef = useRef(initialSnapshot);
 
   // Los cambios se aplican uno tras otro sobre el último estado (aunque se toque rápido).
   const stateRef = useRef(local);
@@ -89,12 +94,17 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
   const catalog = snapshot.catalog;
 
   const run = useCallback(
-    <R extends object>(fn: (s: L.LocalState, ctx: L.OpCtx) => L.Outcome<R>) => {
+    <R extends object>(fn: (s: L.LocalState, ctx: L.OpCtx) => L.Outcome<R> | Promise<L.Outcome<R>>) => {
       const next = chain.current.then(async () => {
-        const out = fn(stateRef.current, { catalog, waiterId: waiterRef.current?.id ?? null });
+        const out = await fn(stateRef.current, { catalog, waiterId: waiterRef.current?.id ?? null });
         if ("error" in out) return out;
         if (out.ops.length > 0) {
-          await commitLocal(out.state, out.ops);
+          const payment = "payment" in out ? (out.payment as LocalPayment) : undefined;
+          await commitLocal(out.state, out.ops, payment);
+          if (payment) {
+            paymentsRef.current = [payment, ...paymentsRef.current];
+            setPayments(paymentsRef.current);
+          }
           stateRef.current = out.state;
           setLocal(out.state);
           setPending((p) => p + out.ops.length);
@@ -121,6 +131,27 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
       window.scrollTo(0, 0);
     } else toast("No disponible sin conexión.");
   }, []);
+
+  /** Cobro sin conexión: factura con el siguiente número del bloque de este aparato. */
+  const charge = useCallback(
+    async (req: ChargeRequest) => {
+      const r = await run((s, c) =>
+        chargeLocal(
+          s,
+          c,
+          {
+            canInvoice: snapshotRef.current.device.canInvoice,
+            blocks: snapshotRef.current.invoiceBlocks,
+            usedByBlock: usedByBlock(paymentsRef.current),
+            hashPin: (pin) => hashPinHex(c.catalog.rules.pinKey, pin),
+          },
+          req
+        )
+      );
+      return "error" in r ? { error: r.error } : (r as { payment: LocalPayment }).payment;
+    },
+    [run]
+  );
 
   const actions = useMemo<PosActions>(() => {
     const ok = <T extends object>(r: { error: string } | T) => ("error" in r ? { success: false as const, error: r.error } : null);
@@ -156,8 +187,25 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
       markTableServed: async (tableId: number) => {
         await run((s, c) => L.markTableServed(s, c, tableId));
       },
-      processFullPayment: async () => ({ error: NOT_YET }),
-      processProductPayment: async () => ({ error: NOT_YET }),
+      processFullPayment: async (
+        orderId: number,
+        _mesaId: number,
+        method: string,
+        customer?: ChargeRequest["customer"],
+        discount?: ChargeRequest["discount"],
+        tip?: ChargeRequest["tip"],
+        extra?: ChargeRequest["extra"]
+      ) => charge({ orderId, items: null, method, customer, discount, tip, extra }),
+      processProductPayment: async (
+        orderId: number,
+        _mesaId: number,
+        items: { id: number; quantity: number }[],
+        method: string,
+        customer?: ChargeRequest["customer"],
+        discount?: ChargeRequest["discount"],
+        tip?: ChargeRequest["tip"],
+        extra?: ChargeRequest["extra"]
+      ) => charge({ orderId, items, method, customer, discount, tip, extra }),
       enableCounter: async () => {
         toast("Habilita el mostrador para llevar cuando vuelva el internet.");
       },
@@ -189,7 +237,7 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
     };
     // Mismas firmas que las acciones del servidor; los tipos de retorno son compatibles en uso.
     return value as unknown as PosActions;
-  }, [run, navigate, catalog]);
+  }, [run, navigate, catalog, charge]);
 
   // --- Volver a conectar: subir la cola, bajar lo nuevo y ofrecer volver al sistema en línea
   const busy = useRef(false);
@@ -219,6 +267,7 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
       await resetFromSnapshot(fresh);
       const state = await loadLocalState();
       stateRef.current = state;
+      snapshotRef.current = fresh;
       setSnapshot(fresh);
       setLocal(state);
       const moved = openUid ? state.orders.find((o) => o.uid === openUid) : undefined;
@@ -248,7 +297,7 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
       {!waiter ? (
         <PinPad lockScreen title="¿Quién atiende?" subtitle="Sin conexión · ingresa tu PIN" />
       ) : view.name === "floor" ? (
-        <OfflineFloor catalog={catalog} state={local} waiter={waiter} />
+        <OfflineFloor catalog={catalog} state={local} waiter={waiter} payments={payments} />
       ) : view.name === "takeouts" ? (
         <OfflineTakeouts state={local} waiter={waiter} />
       ) : (
