@@ -7,6 +7,8 @@ import { CloudOff, Loader2, ShieldCheck, TriangleAlert } from "lucide-react";
 import { forgetThisBrowser, isPairedHint } from "@/lib/offline/device";
 import { DeviceGoneError, invoiceNumbersLeft, needsInvoices, prepareServiceWorker, syncCycle, type ReadyState } from "@/lib/offline/sync";
 import { cn } from "@/lib/utils";
+// Escucha desde el inicio el aviso de instalación del navegador (lo usa el botón de /aparato).
+import "@/lib/offline/install";
 
 const EVERY_MS = 60_000;
 

@@ -2,6 +2,7 @@
 // snapshot, bloques de facturas y el armazón de la pantalla sin conexión en el service worker.
 import { idbPut } from "./idb";
 import { pushQueue, resetFromSnapshot, type PushResult } from "./queue";
+import { askPersistentStorage } from "./install";
 import {
   DeviceGoneError,
   SW_URL,
@@ -74,6 +75,8 @@ export async function prepareServiceWorker() {
   await navigator.serviceWorker.register(SW_URL, { scope: "/" });
   const reg = await navigator.serviceWorker.ready;
   reg.active?.postMessage({ type: "precache" });
+  // Que el navegador no borre la copia, la cola ni los cobros sin subir si le falta espacio.
+  await askPersistentStorage();
   return true;
 }
 

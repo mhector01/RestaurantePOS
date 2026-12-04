@@ -9,7 +9,14 @@
 const SHELL_CACHE = "ristemo-shell-v1";
 const IMAGE_CACHE = "ristemo-img-v1";
 const OFFLINE_URL = "/sin-conexion";
-const EXTRA_ASSETS = ["/manifest.webmanifest", "/icon.png", "/apple-icon.png"];
+const EXTRA_ASSETS = [
+  "/manifest.webmanifest",
+  "/icon.png",
+  "/apple-icon.png",
+  "/icons/icon-192.png",
+  "/icons/icon-maskable-192.png",
+  "/icons/icon-maskable-512.png",
+];
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
