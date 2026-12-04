@@ -20,6 +20,7 @@ import { BrandLogo } from "@/components/Brand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConfirmAction } from "@/components/pos/ConfirmAction";
+import { InstallApp } from "./InstallApp";
 
 interface Local {
   device: StoredDevice;
@@ -204,6 +205,8 @@ function Status({ local, busy, onSync, onForget }: { local: Local; busy: boolean
         Mientras tenga internet, este aparato actualiza su copia cada minuto. Si se va el internet, pasa solo a la pantalla sin
         conexión: en una caja se siguen tomando pedidos, y al volver la conexión se suben solos.
       </p>
+
+      <InstallApp />
 
       <div className="flex flex-col sm:flex-row gap-2">
         <Button className="h-11 rounded-xl flex-1" onClick={onSync} disabled={busy}>
