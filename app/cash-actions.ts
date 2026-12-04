@@ -7,7 +7,10 @@ import prisma from "@/lib/prisma";
 import { rootPrisma } from "@/lib/prisma-base";
 import { requireAdmin } from "@/lib/session";
 import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
-import { DEFAULT_REGISTER_NAME, canHandleCash } from "@/lib/cash";
+import { DEFAULT_REGISTER_NAME, MOVEMENT_LABEL, canHandleCash, movementSign } from "@/lib/cash";
+import { lockOpenShift } from "@/lib/cash-movements";
+import { EXPENSE_CATEGORY_LABEL } from "@/lib/expenses";
+import { OpError, runOp } from "@/lib/ops/db";
 import { REGISTER_COOKIE, currentRegister } from "@/lib/cash-server";
 import { WAITER_COOKIE, verifiedWaiterId } from "@/lib/waiter-session";
 import { pinWhere } from "@/lib/pin";
@@ -155,5 +158,141 @@ export async function openShift(input: { openingCash: number; pin?: string }): P
     throw e;
   }
   revalidatePath("/", "layout");
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// PUNTO DE VENTA: movimientos de efectivo del turno
+// ---------------------------------------------------------------------------
+
+/** Encargado dueño del PIN (para autorizar). */
+async function managerFromPin(pin: string | undefined) {
+  if (!pin) return { error: "Hace falta el PIN de un encargado" };
+  const r = await userByPin(pin);
+  if ("error" in r) return { error: r.error };
+  if (r.user.role !== "ADMIN") return { error: `${r.user.name} no es encargado` };
+  return { user: r.user };
+}
+
+/** Quién anota y el turno abierto de la caja de este navegador. */
+async function movementContext() {
+  if (!(await getRestaurant())?.shiftsEnabled) return { error: "Los turnos de caja están apagados" };
+  const session = await posUser();
+  if (!session) return { error: "Entra con tu PIN primero" };
+  if (!canHandleCash(session)) return { error: "Solo un cajero o encargado puede anotar movimientos de caja" };
+  const register = await currentRegister();
+  if (!register) return { error: "Elige primero en qué caja estás" };
+  const shift = await prisma.cashShift.findFirst({ where: { registerId: register.id, status: "OPEN" }, select: { id: true } });
+  if (!shift) return { error: "Esta caja no tiene turno abierto" };
+  return { session, shift };
+}
+
+export interface MovementInput {
+  type: string;
+  amount: number;
+  reason: string;
+  /** Solo gastos: categoría de Gastos (OTHER si no se elige). */
+  category?: string;
+  /** PIN del encargado que autoriza (salidas arriba del límite). */
+  pin?: string;
+}
+
+/** Retiro, gasto, entrada o propinas entregadas. Arriba del límite, una salida necesita el PIN de un encargado. */
+export async function addCashMovement(input: MovementInput): Promise<Result> {
+  const ctx = await movementContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
+  const { session, shift } = ctx;
+  if (!MOVEMENT_LABEL[input.type]) return { success: false, error: "Elige el tipo de movimiento" };
+  const amount = Math.round(Number(input.amount) * 100) / 100;
+  if (!(amount > 0 && amount <= 10_000_000)) return { success: false, error: "Escribe el monto" };
+  const reason = clean(input.reason, 200);
+  if (reason.length < 3) return { success: false, error: "Escribe el motivo" };
+  const category = input.type === "EXPENSE" ? (EXPENSE_CATEGORY_LABEL[input.category ?? ""] ? input.category! : "OTHER") : null;
+
+  // Autorización: salidas arriba del límite. Un encargado se autoriza a sí mismo.
+  let authorizedBy: { id: number; name: string } | null = null;
+  const limit = (await getRestaurant())?.withdrawalLimit ?? 0;
+  if (movementSign(input.type) < 0 && amount > limit) {
+    if (session.role === "ADMIN") authorizedBy = session;
+    else {
+      const m = await managerFromPin(input.pin);
+      if ("error" in m) return { success: false, error: m.error };
+      authorizedBy = m.user;
+    }
+  }
+
+  try {
+    await runOp(async (tx) => {
+      if (!(await lockOpenShift(tx, shift.id))) throw new OpError("El turno se cerró mientras tanto");
+      let expenseId: number | null = null;
+      if (category) {
+        const now = new Date();
+        const expense = await tx.expense.create({
+          data: {
+            date: now,
+            category,
+            description: reason,
+            hasInvoice: false,
+            exempt: amount,
+            total: amount,
+            method: "REGISTER",
+            paid: true,
+            paidAt: now,
+            shiftId: shift.id,
+            createdBy: session.name,
+          },
+        });
+        expenseId = expense.id;
+      }
+      await tx.cashMovement.create({
+        data: {
+          shiftId: shift.id,
+          type: input.type,
+          amount,
+          reason,
+          userId: session.id,
+          userName: session.name,
+          authorizedById: authorizedBy?.id ?? null,
+          authorizedByName: authorizedBy?.name ?? null,
+          expenseId,
+        },
+      });
+    });
+  } catch (e) {
+    if (e instanceof OpError) return { success: false, error: e.message };
+    throw e;
+  }
+  revalidatePath("/", "layout");
+  revalidatePath("/admin/gastos");
+  return { success: true };
+}
+
+/** Anula un movimiento del turno abierto (siempre con autorización de un encargado). Si era un gasto, lo anula también. */
+export async function voidCashMovement(id: number, rawReason: string, pin?: string): Promise<Result> {
+  const ctx = await movementContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
+  const reason = clean(rawReason, 200);
+  if (reason.length < 3) return { success: false, error: "Escribe el motivo de la anulación" };
+  let by = ctx.session;
+  if (ctx.session.role !== "ADMIN") {
+    const m = await managerFromPin(pin);
+    if ("error" in m) return { success: false, error: m.error };
+    by = m.user;
+  }
+  try {
+    await runOp(async (tx) => {
+      const mv = await tx.cashMovement.findFirst({ where: { id, shiftId: ctx.shift.id, status: "ACTIVE" } });
+      if (!mv) throw new OpError("Ese movimiento ya no está en el turno abierto");
+      if (!(await lockOpenShift(tx, mv.shiftId))) throw new OpError("El turno se cerró mientras tanto");
+      const why = `${reason} (anuló ${by.name})`;
+      await tx.cashMovement.update({ where: { id }, data: { status: "VOID", voidReason: why } });
+      if (mv.expenseId) await tx.expense.update({ where: { id: mv.expenseId }, data: { status: "VOID", voidReason: why } });
+    });
+  } catch (e) {
+    if (e instanceof OpError) return { success: false, error: e.message };
+    throw e;
+  }
+  revalidatePath("/", "layout");
+  revalidatePath("/admin/gastos");
   return { success: true };
 }

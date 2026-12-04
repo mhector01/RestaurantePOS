@@ -12,6 +12,22 @@ export interface CashState {
   registers: { id: number; name: string }[];
   register: { id: number; name: string } | null;
   shift: { id: number; openedByName: string; openedAt: string; openingCash: number } | null;
+  /** Salidas hasta este monto no piden PIN de encargado. */
+  withdrawalLimit: number;
+  /** Movimientos del turno abierto, del más reciente al más antiguo. */
+  movements: CashMovementRow[];
+}
+
+export interface CashMovementRow {
+  id: number;
+  type: string;
+  amount: number;
+  reason: string;
+  userName: string;
+  authorizedByName: string | null;
+  status: string;
+  voidReason: string | null;
+  createdAt: string;
 }
 
 /** Caja de este navegador: la única activa, o la que se eligió (si sigue activa). Null con los turnos apagados. */
@@ -34,7 +50,7 @@ function activeRegisters() {
 /** Lo que el punto de venta necesita saber de la caja. */
 export async function cashState(): Promise<CashState> {
   const restaurant = await getRestaurant();
-  if (!restaurant?.shiftsEnabled) return { enabled: false, registers: [], register: null, shift: null };
+  if (!restaurant?.shiftsEnabled) return { enabled: false, registers: [], register: null, shift: null, withdrawalLimit: 0, movements: [] };
   const registers = await activeRegisters();
   const register = await currentRegister(registers);
   const shift = register
@@ -43,11 +59,20 @@ export async function cashState(): Promise<CashState> {
         select: { id: true, openedByName: true, openedAt: true, openingCash: true },
       })
     : null;
+  const movements = shift
+    ? await prisma.cashMovement.findMany({
+        where: { shiftId: shift.id },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, type: true, amount: true, reason: true, userName: true, authorizedByName: true, status: true, voidReason: true, createdAt: true },
+      })
+    : [];
   return {
     enabled: true,
     registers,
     register,
     shift: shift ? { ...shift, openedAt: shift.openedAt.toISOString() } : null,
+    withdrawalLimit: restaurant.withdrawalLimit,
+    movements: movements.map((m) => ({ ...m, createdAt: m.createdAt.toISOString() })),
   };
 }
 

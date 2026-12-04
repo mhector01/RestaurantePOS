@@ -96,7 +96,7 @@ export default async function LlevarPage() {
               {active.length} en curso · {readyList.length} listo{readyList.length === 1 ? "" : "s"} para entregar
             </p>
           </div>
-          <CashChip state={cash} canOpen={canHandleCash(waiter)} />
+          <CashChip state={cash} canOpen={canHandleCash(waiter)} isManager={waiter.role === "ADMIN"} />
           <WaiterChip name={waiter.name} />
         </div>
       </header>

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { CashMovements } from "@/components/pos/CashMovements";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("es-HN", { hour: "numeric", minute: "2-digit" });
 
@@ -19,7 +20,7 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString("es-HN", { hour: 
  * Caja de este aparato en el punto de venta (solo con turnos de caja encendidos).
  * Muestra si hay turno abierto; si no, permite elegir la caja y abrir el turno con su fondo.
  */
-export function CashChip({ state, canOpen }: { state: CashState; canOpen: boolean }) {
+export function CashChip({ state, canOpen, isManager = false }: { state: CashState; canOpen: boolean; isManager?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -112,6 +113,7 @@ export function CashChip({ state, canOpen }: { state: CashState; canOpen: boolea
                 <span className="text-sm text-muted-foreground">Fondo inicial</span>
                 <span className="font-semibold tabular">{formatMoney(shift.openingCash)}</span>
               </div>
+              <CashMovements movements={state.movements} withdrawalLimit={state.withdrawalLimit} canHandle={canOpen} isManager={isManager} />
               {registers.length > 1 && (
                 <Button variant="outline" className="w-full h-11 rounded-xl" onClick={() => setChanging(true)}>
                   Cambiar de caja

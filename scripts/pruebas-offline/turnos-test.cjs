@@ -36,6 +36,7 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FALLA") + " " + m); if (!c) f
   const tryCharge = (ctx, input) =>
     r1(() => runOp((tx) => charge(tx, ctx, input))).catch((e) => (e instanceof OpError ? { error: e.message } : { crash: e.message }));
 
+  let openNow = []; // Turnos abiertos que la prueba pausa un momento (se reabren al final)
   try {
     // 1. Sin caja elegida: no se cobra
     let o = await newOrder();
@@ -70,12 +71,45 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FALLA") + " " + m); if (!c) f
     const devPay = await db.payment.findFirst({ where: { orderId: o.id } });
     ok(devPay && devPay.shiftId === null, "cobro de aparato sin turno queda sin turno");
 
-    // 5. Turnos apagados: se cobra como siempre, sin turno
+    // 5. Gastos del panel con efectivo de la caja (syncExpenseMovement)
+    const { syncExpenseMovement } = await jiti.import("@/lib/cash-movements");
+    const sync = (id, by = "Dueño") =>
+      r1(() => runOp(async (tx) => syncExpenseMovement(tx, await tx.expense.findUniqueOrThrow({ where: { id } }), by))).catch((e) =>
+        e instanceof OpError ? { error: e.message } : { crash: e.message }
+      );
+    const exp = await db.expense.create({
+      data: { restaurantId: 1, date: new Date(), category: "OTHER", description: "Hielo", total: 80, exempt: 80, method: "REGISTER", paid: true },
+    });
+    // Sin turno abierto en ninguna caja: no se puede
+    openNow = await db.cashShift.findMany({ where: { restaurantId: 1, status: "OPEN" } });
+    await db.cashShift.updateMany({ where: { id: { in: openNow.map((s) => s.id) } }, data: { status: "PAUSED_TEST" } });
+    r = await sync(exp.id);
+    ok(r?.error?.startsWith("No hay turno de caja abierto"), "gasto de caja sin turno abierto se rechaza");
+    // Con un turno abierto: queda en él con su movimiento
+    const shift2 = await db.cashShift.create({ data: { restaurantId: 1, registerId: register.id, openingCash: 0, openedByName: "Prueba" } });
+    r = await sync(exp.id);
+    let mv = await db.cashMovement.findFirst({ where: { expenseId: exp.id, status: "ACTIVE" } });
+    ok(!r?.error && mv?.shiftId === shift2.id && mv.amount === 80, "gasto de caja queda en el turno con su movimiento");
+    ok((await db.expense.findUnique({ where: { id: exp.id } })).shiftId === shift2.id, "el gasto guarda su turno");
+    // Cambia el monto: el movimiento también
+    await db.expense.update({ where: { id: exp.id }, data: { total: 95, exempt: 95 } });
+    await sync(exp.id);
+    mv = await db.cashMovement.findFirst({ where: { expenseId: exp.id, status: "ACTIVE" } });
+    ok(mv?.amount === 95, "editar el monto actualiza el movimiento");
+    ok((await db.cashMovement.count({ where: { expenseId: exp.id } })) === 1, "no se duplica el movimiento");
+    // Se anula el gasto: el movimiento se anula
+    await db.expense.update({ where: { id: exp.id }, data: { status: "VOID" } });
+    await sync(exp.id);
+    ok((await db.cashMovement.count({ where: { expenseId: exp.id, status: "ACTIVE" } })) === 0, "anular el gasto anula su movimiento");
+    await db.cashShift.update({ where: { id: shift2.id }, data: { status: "CLOSED", closedAt: new Date() } });
+
+    // 6. Turnos apagados: se cobra como siempre, sin turno
     await db.restaurant.update({ where: { id: 1 }, data: { shiftsEnabled: false } });
     o = await newOrder();
     r = await tryCharge({ waiterId: null, registerId: null }, { orderId: o.id, mesaId: table.id, method: "CASH" });
     ok(!r.error && !r.crash, "con turnos apagados se cobra sin caja");
   } finally {
+    await db.cashShift.updateMany({ where: { id: { in: openNow.map((s) => s.id) } }, data: { status: "OPEN" } });
     await db.cashRegister.update({ where: { id: register.id }, data: { active: false } });
     await db.restaurant.update({ where: { id: 1 }, data: { shiftsEnabled: prevShifts } });
     await db.$disconnect();
