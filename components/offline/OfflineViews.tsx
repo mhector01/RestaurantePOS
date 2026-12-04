@@ -195,11 +195,17 @@ export function OfflineOrder({
   const { catalog } = snapshot;
   const takeout = viewOrderId !== undefined;
   const order = takeout ? state.orders.find((o) => o.id === viewOrderId) : L.openOrderOfTable(state, viewTableId);
-  const tableId = takeout ? (order?.tableId ?? L.counterTableId(catalog) ?? -1) : viewTableId;
+  // Para llevar recién cobrado: deja de estar abierto, pero la pantalla se queda (como en línea) para que
+  // el diálogo de cobro siga a la vista con el cambio y el botón de imprimir la factura.
+  const [lastTakeout, setLastTakeout] = useState(order);
+  if (takeout && order && order !== lastTakeout) setLastTakeout(order);
+  const paidTakeout = takeout && !order && lastTakeout?.id === viewOrderId ? lastTakeout : undefined;
+  const shown = order ?? paidTakeout;
+  const tableId = takeout ? (shown?.tableId ?? L.counterTableId(catalog) ?? -1) : viewTableId;
   const table = catalog.tables.find((t) => t.id === tableId);
   const [printing, setPrinting] = useState(false);
 
-  if (!table || (takeout && !order)) {
+  if (!table || (takeout && !shown)) {
     return (
       <div className="min-h-[60dvh] grid place-items-center p-6 text-center">
         <div>
@@ -212,7 +218,7 @@ export function OfflineOrder({
     );
   }
 
-  const tableOrders = takeout ? [order!] : state.orders.filter((o) => o.tableId === tableId);
+  const tableOrders = takeout ? (order ? [order] : []) : state.orders.filter((o) => o.tableId === tableId);
   const kitchenRows = tableOrders.flatMap((o) => o.kitchen);
   const kitchen: KitchenStatus = {};
   for (const k of order?.kitchen ?? []) {
@@ -231,7 +237,7 @@ export function OfflineOrder({
     detail: partsDetail(catalog, l.parts) || null,
   }));
   const hasItems = items.length > 0;
-  const title = takeout ? `Para llevar · ${order?.name ?? ""}` : `Mesa ${table.number}`;
+  const title = takeout ? `Para llevar · ${shown?.name ?? ""}` : `Mesa ${table.number}`;
   const opener = order ? userName(catalog, order.userId) : null;
 
   const printKitchen = async () => {
@@ -255,18 +261,22 @@ export function OfflineOrder({
             <div className="flex items-center gap-2 min-w-0">
               {takeout && <ShoppingBag className="size-4 text-primary shrink-0" />}
               <h1 className="font-semibold text-lg leading-tight truncate">{takeout ? "Para llevar" : title}</h1>
-              <OrderNameEditor
-                tableId={tableId}
-                orderId={order?.id ?? null}
-                name={order?.name ?? null}
-                phone={order?.phone ?? null}
-                takeout={takeout}
-                className="min-w-0"
-              />
+              {paidTakeout ? (
+                <span className="text-sm text-muted-foreground truncate">{paidTakeout.name}</span>
+              ) : (
+                <OrderNameEditor
+                  tableId={tableId}
+                  orderId={order?.id ?? null}
+                  name={order?.name ?? null}
+                  phone={order?.phone ?? null}
+                  takeout={takeout}
+                  className="min-w-0"
+                />
+              )}
             </div>
             <p className="text-xs text-muted-foreground flex items-center gap-2 truncate mt-0.5">
-              <span className={cn("size-2 rounded-full", hasItems ? "bg-primary" : "bg-ink-500")} />
-              {hasItems ? "Cuenta abierta" : takeout ? "Sin productos" : "Libre"}
+              <span className={cn("size-2 rounded-full", paidTakeout ? "bg-success" : hasItems ? "bg-primary" : "bg-ink-500")} />
+              {paidTakeout ? "Pagado" : hasItems ? "Cuenta abierta" : takeout ? "Sin productos" : "Libre"}
               {order && hasItems && (
                 <span className="inline-flex items-center gap-1">
                   · <Clock className="size-3" /> {formatElapsed(order.createdAt)}
@@ -300,7 +310,26 @@ export function OfflineOrder({
 
       <OrderWorkspace
         mesaId={tableId}
-        label={takeout ? (order?.name ?? "Para llevar") : `Mesa ${table.number}`}
+        label={takeout ? (shown?.name ?? "Para llevar") : `Mesa ${table.number}`}
+        closed={
+          paidTakeout ? (
+            <div className="flex-1 grid place-items-center p-6">
+              <div className="max-w-sm text-center">
+                <span className="size-16 rounded-full bg-success/15 text-success grid place-items-center mx-auto mb-4">
+                  <ShoppingBag className="size-8" />
+                </span>
+                <p className="text-xl font-semibold">Pedido pagado</p>
+                <p className="text-muted-foreground mt-1">Entrégalo al cliente cuando esté listo.</p>
+                <PosLink
+                  href="/llevar"
+                  className="mt-6 inline-flex h-12 px-5 rounded-xl bg-primary text-primary-foreground font-medium items-center"
+                >
+                  Ver pedidos para llevar
+                </PosLink>
+              </div>
+            </div>
+          ) : undefined
+        }
         takeout={takeout}
         kitchen={kitchen}
         orderId={order?.id ?? null}
