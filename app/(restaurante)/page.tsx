@@ -8,6 +8,9 @@ import { normalizeShape } from "@/lib/floor";
 import { getBusiness } from "@/lib/tenant";
 import { FloorPlan, type FloorTable } from "@/components/pos/FloorPlan";
 import { WaiterChip } from "@/components/pos/WaiterChip";
+import { CashChip } from "@/components/pos/CashChip";
+import { cashState } from "@/lib/cash-server";
+import { canHandleCash } from "@/lib/cash";
 import { PinPad } from "@/components/PinPad";
 import { AutoRefresh } from "@/components/pos/AutoRefresh";
 
@@ -30,6 +33,7 @@ export default async function Home() {
   const readyByTable = new Map<number, number>();
   for (const r of readyRows) readyByTable.set(r.order.tableId, (readyByTable.get(r.order.tableId) ?? 0) + r.quantity);
 
+  const cash = await cashState();
   const areas = await prisma.area.findMany({ orderBy: [{ position: "asc" }, { id: "asc" }] });
 
   const tables = await prisma.table.findMany({
@@ -98,6 +102,7 @@ export default async function Home() {
           <div className="flex-1 min-w-0">
             <BrandHeader business={(await getBusiness()).name} subtitle="Punto de venta" />
           </div>
+          <CashChip state={cash} canOpen={canHandleCash(waiter)} />
           <WaiterChip name={waiter.name} dark />
           <Link
             href="/cocina"

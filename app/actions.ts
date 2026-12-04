@@ -19,6 +19,7 @@ import type { DiscountInput } from "@/lib/discounts";
 import { OpError, runOp, type OpContext } from "@/lib/ops/db";
 import * as kitchen from "@/lib/ops/kitchen";
 import * as order from "@/lib/ops/order";
+import { currentRegister } from "@/lib/cash-server";
 import { charge, type ChargeInput, type InvoiceCustomer, type PayExtra } from "@/lib/ops/charge";
 
 /** Las acciones del panel se pueden invocar directo por HTTP, así que validamos la sesión aquí también. */
@@ -176,7 +177,7 @@ export async function markOrderServed(orderId: number) {
 
 /** Corre el cobro completo en una transacción. Un error de validación vuelve como { error }. */
 async function chargeAndRefresh(input: ChargeInput) {
-  const ctx = await waiterContext(true);
+  const ctx = { ...(await waiterContext(true)), registerId: (await currentRegister())?.id ?? null };
   try {
     const res = await runOp((tx) => charge(tx, ctx, input));
     refreshTable(input.mesaId);

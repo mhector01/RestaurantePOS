@@ -7,6 +7,7 @@ import type { DiscountInput } from "@/lib/discounts";
 import { applyDiscountToLines, normalizeRtn } from "@/lib/fiscal";
 import { buildInvoiceLines, issueInvoice, type SoldItem } from "@/lib/invoicing";
 import { lockOrder, lockTable, OpError, type OpContext, type Tx } from "@/lib/ops/db";
+import { shiftForCharge } from "@/lib/cash-server";
 import { recordSales } from "@/lib/sales";
 import { consumeForSale } from "@/lib/stock";
 import { computeTip, type TipInput } from "@/lib/tips";
@@ -258,6 +259,9 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
     conflicts.push(`El aparato cobró ${device.expectedAmount.toFixed(2)} y el servidor calcula ${amount.toFixed(2)}.`);
   }
 
+  // Turnos de caja: el cobro va al turno abierto de la caja (sin turno abierto no se cobra en línea)
+  const shiftId = await shiftForCharge(tx, { registerId: ctx.registerId, deviceId: device?.deviceId });
+
   // --- A partir de aquí se escribe. Cualquier error deshace todo lo anterior.
   // Cuenta dividida: se quita de la cuenta lo cobrado. Cuenta completa: las líneas se conservan en el pedido pagado.
   // Cobro del aparato que no cuadra: no se toca la cuenta (lo decide el encargado al revisar).
@@ -284,6 +288,7 @@ export async function charge(tx: Tx, ctx: OpContext, input: ChargeInput) {
       cardAmount,
       mixedWith,
       reference,
+      shiftId,
       ...(device ? { uid: device.paymentUid, deviceId: device.deviceId, createdAt: at, syncedAt: new Date() } : {}),
     },
     include: { order: { include: { table: true } } },

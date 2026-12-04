@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Check, Loader2, Pencil, Plus, Power, Wallet, X } from "lucide-react";
 import { saveCashSettings, saveRegister, setRegisterActive } from "@/app/cash-actions";
 import { callAction } from "@/lib/client-action";
+import { BUSINESS } from "@/lib/config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -72,7 +73,7 @@ export function CashSettings({ enabled, withdrawalLimit, blindClose, registers, 
             <label className="block space-y-1.5 max-w-xs">
               <span className="block text-sm font-medium">Retiros y gastos sin autorización hasta</span>
               <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">L</span>
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">{BUSINESS.currency}</span>
                 <Input
                   inputMode="decimal"
                   value={form.limit}
