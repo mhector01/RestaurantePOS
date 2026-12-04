@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { CloudOff, Loader2, RefreshCw, ShieldCheck, Wifi } from "lucide-react";
-import { getStoredSnapshot, isPairedHint, pendingOperations, type StoredSnapshot } from "@/lib/offline/device";
+import { getStoredDevice, getStoredSnapshot, isPairedHint, pendingOperations, type StoredSnapshot } from "@/lib/offline/device";
+import type { LocalState } from "@/lib/offline/local-ops";
+import { loadLocalState, resetFromSnapshot } from "@/lib/offline/queue";
 import { invoiceNumbersLeft, needsInvoices } from "@/lib/offline/sync";
+import { OfflineApp } from "./OfflineApp";
 import { Button } from "@/components/ui/button";
 
 const CHECK_EVERY_MS = 10_000;
@@ -24,20 +27,43 @@ async function serverReachable() {
   }
 }
 
+type Loaded =
+  | { kind: "loading" }
+  | { kind: "app"; snapshot: StoredSnapshot; state: LocalState; pending: number }
+  | { kind: "notice"; snapshot: StoredSnapshot | null; pending: number; notCashier: boolean };
+
+/** Lo guardado en el aparato. Solo una caja emparejada con copia puede seguir atendiendo. */
+async function loadDevice(): Promise<Loaded> {
+  if (!isPairedHint()) return { kind: "notice", snapshot: null, pending: 0, notCashier: false };
+  const [device, snapshot, pending] = await Promise.all([getStoredDevice(), getStoredSnapshot(), pendingOperations()]);
+  if (!device || !snapshot) return { kind: "notice", snapshot: snapshot ?? null, pending, notCashier: false };
+  if (device.device.kind !== "CAJA") return { kind: "notice", snapshot, pending, notCashier: true };
+  if (pending === 0) await resetFromSnapshot(snapshot);
+  return { kind: "app", snapshot, state: await loadLocalState(), pending };
+}
+
 /**
- * Fase 2, despliegue 1: avisa que no hay conexión, muestra qué tiene guardado el aparato y vuelve
- * solo al sistema cuando regresa el internet. La pantalla para seguir atendiendo llega en el despliegue 3.
+ * Sin internet. En una caja emparejada abre la pantalla para seguir atendiendo (OfflineApp); en
+ * cualquier otro navegador avisa, muestra qué tiene guardado y vuelve solo al sistema cuando regresa el internet.
  */
 export function OfflineScreen() {
-  const [snapshot, setSnapshot] = useState<StoredSnapshot | null | undefined>(undefined);
-  const [pending, setPending] = useState(0);
-  const [checking, setChecking] = useState(false);
+  const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
 
   useEffect(() => {
-    const stored = isPairedHint() ? getStoredSnapshot() : Promise.resolve(undefined);
-    void stored.then((s) => setSnapshot(s ?? null)).catch(() => setSnapshot(null));
-    void pendingOperations().then(setPending).catch(() => {});
+    void loadDevice()
+      .then(setLoaded)
+      .catch(() => setLoaded({ kind: "notice", snapshot: null, pending: 0, notCashier: false }));
   }, []);
+
+  if (loaded.kind === "app") return <OfflineApp snapshot={loaded.snapshot} initialState={loaded.state} initialPending={loaded.pending} />;
+  return <OfflineNotice loaded={loaded} />;
+}
+
+function OfflineNotice({ loaded }: { loaded: Exclude<Loaded, { kind: "app" }> }) {
+  const snapshot = loaded.kind === "loading" ? undefined : loaded.snapshot;
+  const pending = loaded.kind === "loading" ? 0 : loaded.pending;
+  const notCashier = loaded.kind === "notice" && loaded.notCashier;
+  const [checking, setChecking] = useState(false);
 
   const check = useCallback(async () => {
     setChecking(true);
@@ -88,7 +114,9 @@ export function OfflineScreen() {
         )}
 
         <p className="text-sm text-muted-foreground">
-          Mientras tanto, anota los pedidos y cobros en papel. Esta pantalla vuelve sola al sistema en cuanto regrese el internet.
+          {notCashier
+            ? "Sin conexión, los pedidos se toman en la caja. Esta pantalla vuelve sola al sistema en cuanto regrese el internet."
+            : "Mientras tanto, anota los pedidos y cobros en papel. Esta pantalla vuelve sola al sistema en cuanto regrese el internet."}
         </p>
 
         <Button className="h-12 w-full rounded-xl" onClick={check} disabled={checking}>

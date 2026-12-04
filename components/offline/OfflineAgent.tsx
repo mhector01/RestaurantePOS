@@ -30,6 +30,8 @@ export function OfflineAgent({ enabled }: { enabled: boolean }) {
 
   useEffect(() => {
     if (!isPairedHint()) return;
+    // En la pantalla sin conexión la subida y la copia las lleva OfflineApp.
+    if (window.location.pathname === "/sin-conexion") return;
     if (!enabled) {
       void forgetThisBrowser();
       return;

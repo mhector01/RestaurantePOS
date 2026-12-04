@@ -1,6 +1,7 @@
 // Mantiene al día la copia local del aparato mientras hay internet (fase 2, despliegue 1):
 // snapshot, bloques de facturas y el armazón de la pantalla sin conexión en el service worker.
 import { idbPut } from "./idb";
+import { pushQueue, resetFromSnapshot, type PushResult } from "./queue";
 import {
   DeviceGoneError,
   SW_URL,
@@ -80,11 +81,18 @@ export interface ReadyState {
   snapshot: StoredSnapshot;
   pending: number;
   blockError?: string;
+  /** Lo que el servidor no aplicó tal cual al subir la cola (queda para revisar en el panel). */
+  problems: PushResult["problems"];
 }
 
-/** Un ciclo completo con internet: snapshot y bloques. */
+/**
+ * Un ciclo completo con internet: sube lo hecho sin conexión, baja el snapshot, aparta facturas
+ * y, si ya no queda nada por subir, deja las cuentas locales iguales a las del servidor.
+ */
 export async function syncCycle(): Promise<ReadyState> {
+  const pushed = (await pendingOperations()) > 0 ? await pushQueue() : null;
   const fresh = await refreshSnapshot();
   const { snapshot, error } = await ensureInvoiceBlocks(fresh);
-  return { snapshot, pending: await pendingOperations(), blockError: error };
+  await resetFromSnapshot(snapshot);
+  return { snapshot, pending: await pendingOperations(), blockError: error, problems: pushed?.problems ?? [] };
 }

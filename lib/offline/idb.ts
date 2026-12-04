@@ -72,3 +72,24 @@ export async function deleteDb(): Promise<void> {
     req.onsuccess = req.onerror = req.onblocked = () => resolve();
   });
 }
+
+export async function idbGetAll<T>(name: StoreName): Promise<T[]> {
+  return promisify((await store(name, "readonly")).getAll()) as Promise<T[]>;
+}
+
+export async function idbDelete(name: StoreName, key: IDBValidKey | IDBKeyRange): Promise<void> {
+  await promisify((await store(name, "readwrite")).delete(key));
+}
+
+/** Varios cambios en una sola transacción: o se guardan todos o ninguno. */
+export async function idbTransaction(names: StoreName[], fn: (stores: Record<StoreName, IDBObjectStore>) => void): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(names, "readwrite");
+  const stores = Object.fromEntries(names.map((n) => [n, tx.objectStore(n)])) as Record<StoreName, IDBObjectStore>;
+  fn(stores);
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("Transacción cancelada"));
+  });
+}
