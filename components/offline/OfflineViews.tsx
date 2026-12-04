@@ -1,0 +1,345 @@
+"use client";
+
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import { ArrowLeft, ChefHat, ChevronRight, Clock, Loader2, Phone, ShoppingBag } from "lucide-react";
+import { formatElapsed, formatMoney } from "@/lib/config";
+import { normalizeShape } from "@/lib/floor";
+import { printWhenReady } from "@/lib/print";
+import type { Catalog, StoredSnapshot } from "@/lib/offline/device";
+import * as L from "@/lib/offline/local-ops";
+import { FloorPlan, type FloorTable } from "@/components/pos/FloorPlan";
+import { KitchenReadyBanner } from "@/components/pos/KitchenReadyBanner";
+import { NewTakeoutButton } from "@/components/pos/NewTakeoutButton";
+import { OrderNameEditor } from "@/components/pos/OrderNameEditor";
+import { OrderWorkspace, type KitchenStatus, type OrderLine } from "@/components/pos/OrderWorkspace";
+import { PosLink } from "@/components/pos/PosActions";
+import { WaiterChip } from "@/components/pos/WaiterChip";
+import { cn } from "@/lib/utils";
+
+export interface Waiter {
+  id: number;
+  name: string;
+}
+
+const productName = (catalog: Catalog, id: number) => catalog.products.find((p) => p.id === id)?.name ?? `Producto ${id}`;
+const userName = (catalog: Catalog, id: number | null) => (id ? (catalog.users.find((u) => u.id === id)?.name ?? null) : null);
+
+function partsDetail(catalog: Catalog, parts: L.LocalPart[]) {
+  return parts.map((p) => (p.quantity > 1 ? `${p.quantity}× ${productName(catalog, p.productId)}` : productName(catalog, p.productId))).join(" · ");
+}
+
+// ---------------------------------------------------------------------------
+// Mesas
+// ---------------------------------------------------------------------------
+
+export function OfflineFloor({ catalog, state, waiter }: { catalog: Catalog; state: L.LocalState; waiter: Waiter }) {
+  const tables: FloorTable[] = catalog.tables.map((t) => {
+    const order = L.openOrderOfTable(state, t.id);
+    const items = order ? L.orderUnits(order) : 0;
+    return {
+      id: t.id,
+      number: t.number,
+      occupied: items > 0,
+      total: order ? L.orderTotal(order) : 0,
+      items,
+      openedAt: order?.createdAt ?? null,
+      waiter: order ? userName(catalog, order.userId) : null,
+      label: order?.name ?? null,
+      ready: state.orders.filter((o) => o.tableId === t.id).reduce((s, o) => s + L.kitchenUnits(o, "READY"), 0),
+      shape: normalizeShape(t.shape),
+      seats: t.seats,
+      x: t.x,
+      y: t.y,
+      areaId: t.areaId,
+    };
+  });
+  const counterRow = tables.find((t) => t.number === 0) ?? null;
+  const takeouts = state.orders.filter((o) => o.takeout);
+  const counter: FloorTable | null = counterRow
+    ? {
+        ...counterRow,
+        items: takeouts.length,
+        occupied: takeouts.length > 0,
+        total: takeouts.reduce((s, o) => s + L.orderTotal(o), 0),
+        ready: takeouts.filter((o) => L.kitchenUnits(o, "READY") > 0).length,
+      }
+    : null;
+
+  return (
+    <div className="min-h-dvh flex flex-col">
+      <header className="sticky top-0 z-20 bg-background/85 backdrop-blur border-b">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center gap-3">
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold leading-tight truncate">{catalog.business.name}</p>
+            <p className="text-xs text-muted-foreground">Punto de venta · sin conexión</p>
+          </div>
+          <WaiterChip name={waiter.name} dark />
+        </div>
+      </header>
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-8">
+        <FloorPlan tables={tables.filter((t) => t.number > 0)} counter={counter} areas={catalog.areas} />
+      </main>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Para llevar
+// ---------------------------------------------------------------------------
+
+export function OfflineTakeouts({ state, waiter }: { state: L.LocalState; waiter: Waiter }) {
+  const list = state.orders.filter((o) => o.takeout).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return (
+    <div className="min-h-dvh flex flex-col">
+      <header className="sticky top-0 z-20 h-16 bg-background/85 backdrop-blur border-b">
+        <div className="h-full max-w-5xl mx-auto px-3 sm:px-6 flex items-center gap-2 sm:gap-3">
+          <PosLink href="/" aria-label="Volver a mesas" className="size-11 rounded-full grid place-items-center hover:bg-muted transition-colors shrink-0">
+            <ArrowLeft className="size-5" />
+          </PosLink>
+          <div className="min-w-0 flex-1">
+            <h1 className="font-semibold text-lg leading-tight flex items-center gap-2">
+              <ShoppingBag className="size-5 text-primary" /> Para llevar
+            </h1>
+            <p className="text-xs text-muted-foreground">{list.length} en curso</p>
+          </div>
+          <WaiterChip name={waiter.name} />
+        </div>
+      </header>
+
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border bg-card p-4">
+          <div className="flex-1 min-w-48">
+            <p className="font-semibold">¿Un cliente nuevo?</p>
+            <p className="text-sm text-muted-foreground">Anota su nombre y toma el pedido.</p>
+          </div>
+          <NewTakeoutButton />
+        </div>
+
+        {list.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-6 text-center rounded-2xl border border-dashed">No hay pedidos en curso.</p>
+        ) : (
+          <div className="space-y-2">
+            {list.map((o) => {
+              const total = L.orderTotal(o);
+              const pendingKitchen = L.kitchenUnits(o, "PENDING");
+              const ready = L.kitchenUnits(o, "READY");
+              return (
+                <PosLink
+                  key={o.uid}
+                  href={`/llevar/${o.id}`}
+                  className={cn("rounded-2xl border bg-card flex items-center gap-3 p-3 sm:p-4", ready > 0 && "border-success/60 bg-success/10")}
+                >
+                  <span className="size-12 rounded-xl grid place-items-center shrink-0 bg-primary/15 text-primary">
+                    <ShoppingBag className="size-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-base truncate">{o.name ?? "Para llevar"}</p>
+                    <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 mt-0.5">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="size-3" /> {formatElapsed(o.createdAt)}
+                      </span>
+                      {o.phone && (
+                        <span className="inline-flex items-center gap-1">
+                          <Phone className="size-3" /> {o.phone}
+                        </span>
+                      )}
+                      <span>{total > 0 ? `Por cobrar ${formatMoney(total)}` : "Tomando pedido"}</span>
+                      {pendingKitchen > 0 && <span className="text-amber-200">{pendingKitchen} en cocina</span>}
+                      {ready > 0 && <span className="text-success">{ready} listos</span>}
+                    </p>
+                  </div>
+                  <ChevronRight className="size-5 text-muted-foreground shrink-0" />
+                </PosLink>
+              );
+            })}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Pedido (mesa o para llevar)
+// ---------------------------------------------------------------------------
+
+export function OfflineOrder({
+  snapshot,
+  state,
+  waiter,
+  tableId: viewTableId,
+  orderId: viewOrderId,
+}: {
+  snapshot: StoredSnapshot;
+  state: L.LocalState;
+  waiter: Waiter;
+  tableId: number;
+  orderId?: number;
+}) {
+  const { catalog } = snapshot;
+  const takeout = viewOrderId !== undefined;
+  const order = takeout ? state.orders.find((o) => o.id === viewOrderId) : L.openOrderOfTable(state, viewTableId);
+  const tableId = takeout ? (order?.tableId ?? L.counterTableId(catalog) ?? -1) : viewTableId;
+  const table = catalog.tables.find((t) => t.id === tableId);
+  const [printing, setPrinting] = useState(false);
+
+  if (!table || (takeout && !order)) {
+    return (
+      <div className="min-h-[60dvh] grid place-items-center p-6 text-center">
+        <div>
+          <p className="text-lg font-semibold">{takeout ? "Este pedido ya no está abierto." : "Esta mesa no existe."}</p>
+          <PosLink href={takeout ? "/llevar" : "/"} className="mt-4 inline-flex h-11 px-5 rounded-xl bg-primary text-primary-foreground font-medium items-center">
+            {takeout ? "Ver pedidos para llevar" : "Volver a mesas"}
+          </PosLink>
+        </div>
+      </div>
+    );
+  }
+
+  const tableOrders = takeout ? [order!] : state.orders.filter((o) => o.tableId === tableId);
+  const kitchenRows = tableOrders.flatMap((o) => o.kitchen);
+  const kitchen: KitchenStatus = {};
+  for (const k of order?.kitchen ?? []) {
+    if (k.status === "SERVED") continue;
+    const e = (kitchen[k.productId] ??= { pending: 0, ready: 0 });
+    if (k.status === "PENDING") e.pending += k.quantity;
+    else e.ready += k.quantity;
+  }
+
+  const items: OrderLine[] = (order?.lines ?? []).map((l) => ({
+    id: l.id,
+    productId: l.productId,
+    name: productName(catalog, l.productId),
+    price: l.price,
+    quantity: l.quantity,
+    detail: partsDetail(catalog, l.parts) || null,
+  }));
+  const hasItems = items.length > 0;
+  const title = takeout ? `Para llevar · ${order?.name ?? ""}` : `Mesa ${table.number}`;
+  const opener = order ? userName(catalog, order.userId) : null;
+
+  const printKitchen = async () => {
+    setPrinting(true);
+    await printWhenReady();
+    setPrinting(false);
+  };
+
+  return (
+    <div className="min-h-dvh flex flex-col lg:h-[calc(100dvh-2.25rem)] lg:min-h-0 lg:overflow-hidden">
+      <header className="sticky top-0 z-20 h-16 bg-background/85 backdrop-blur border-b">
+        <div className="h-full px-3 sm:px-6 flex items-center gap-2 sm:gap-3">
+          <PosLink
+            href={takeout ? "/llevar" : "/"}
+            aria-label={takeout ? "Volver a pedidos para llevar" : "Volver a mesas"}
+            className="size-11 rounded-full grid place-items-center hover:bg-muted transition-colors shrink-0"
+          >
+            <ArrowLeft className="size-5" />
+          </PosLink>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              {takeout && <ShoppingBag className="size-4 text-primary shrink-0" />}
+              <h1 className="font-semibold text-lg leading-tight truncate">{takeout ? "Para llevar" : title}</h1>
+              <OrderNameEditor
+                tableId={tableId}
+                orderId={order?.id ?? null}
+                name={order?.name ?? null}
+                phone={order?.phone ?? null}
+                takeout={takeout}
+                className="min-w-0"
+              />
+            </div>
+            <p className="text-xs text-muted-foreground flex items-center gap-2 truncate mt-0.5">
+              <span className={cn("size-2 rounded-full", hasItems ? "bg-primary" : "bg-ink-500")} />
+              {hasItems ? "Cuenta abierta" : takeout ? "Sin productos" : "Libre"}
+              {order && hasItems && (
+                <span className="inline-flex items-center gap-1">
+                  · <Clock className="size-3" /> {formatElapsed(order.createdAt)}
+                </span>
+              )}
+              {opener && order?.userId !== waiter.id && <span className="truncate">· Abrió {opener.split(" ")[0]}</span>}
+            </p>
+          </div>
+          {hasItems && (
+            <button
+              type="button"
+              onClick={printKitchen}
+              disabled={printing}
+              className="h-10 px-3 rounded-xl border text-sm font-medium inline-flex items-center gap-1.5 hover:bg-muted disabled:opacity-60 shrink-0"
+              title="Imprime lo pedido para que cocina lo prepare"
+            >
+              {printing ? <Loader2 className="size-4 animate-spin" /> : <ChefHat className="size-4" />}
+              <span className="hidden sm:inline">Imprimir para cocina</span>
+            </button>
+          )}
+          <WaiterChip name={waiter.name} />
+        </div>
+      </header>
+
+      <KitchenReadyBanner
+        tableId={tableId}
+        orderId={takeout ? order?.id : undefined}
+        ready={kitchenRows.filter((k) => k.status === "READY").map((k) => ({ name: productName(catalog, k.productId), quantity: k.quantity }))}
+        pendingUnits={kitchenRows.filter((k) => k.status === "PENDING").reduce((s, k) => s + k.quantity, 0)}
+      />
+
+      <OrderWorkspace
+        mesaId={tableId}
+        label={takeout ? (order?.name ?? "Para llevar") : `Mesa ${table.number}`}
+        takeout={takeout}
+        kitchen={kitchen}
+        orderId={order?.id ?? null}
+        products={catalog.products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          price: p.price,
+          categoryId: p.categoryId,
+          image: null, // las fotos no se guardan en el aparato
+          combo: p.isCombo
+            ? p.comboSlots.map((s) => ({
+                id: s.id,
+                name: s.name,
+                quantity: s.quantity,
+                options: s.options.map((o) => ({ id: o.id, productId: o.productId, name: productName(catalog, o.productId), extraPrice: o.extraPrice })),
+              }))
+            : null,
+        }))}
+        categories={catalog.categories.map((c) => ({ id: c.id, name: c.name }))}
+        items={items}
+        paid={0}
+        soldOut={snapshot.outOfStock}
+        invoicing={catalog.fiscal.enabled}
+        discountRules={{ limit: catalog.rules.discountLimit, seniorPercent: catalog.rules.seniorPercent }}
+        tipRules={{ enabled: catalog.rules.tipEnabled, percent: catalog.rules.tipPercent }}
+        waiterName={opener ?? waiter.name}
+      />
+
+      {printing && <KitchenTicket title={title} waiter={opener ?? waiter.name} lines={order?.lines ?? []} catalog={catalog} />}
+    </div>
+  );
+}
+
+/** Comanda de 80 mm para cocina (sin precios): mientras no hay internet, cocina trabaja con papel. */
+function KitchenTicket({ title, waiter, lines, catalog }: { title: string; waiter: string; lines: L.LocalLine[]; catalog: Catalog }) {
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="print-area hidden print:block bg-white text-black font-mono text-[12px] leading-snug">
+      <p className="text-center text-sm font-bold uppercase">Comanda</p>
+      <p className="text-center text-base font-bold">{title}</p>
+      <p className="text-center">
+        {new Date().toLocaleString("es-HN", { dateStyle: "short", timeStyle: "short" })} · {waiter}
+      </p>
+      <div className="border-t border-dashed border-black my-2" />
+      {lines.map((l) => (
+        <div key={l.id} className="mb-1">
+          <p className="font-bold">
+            {l.quantity} × {productName(catalog, l.productId)}
+          </p>
+          {l.parts.length > 0 && <p className="pl-4">{partsDetail(catalog, l.parts)}</p>}
+        </div>
+      ))}
+      <div className="border-t border-dashed border-black mt-2 pt-1 text-center">Sin conexión · cobrar en caja</div>
+    </div>,
+    document.body
+  );
+}

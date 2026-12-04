@@ -239,7 +239,8 @@ export function DevicesManager({ devices, isOwner }: { devices: DeviceRow[]; isO
           <DialogHeader>
             <DialogTitle>Código para {code?.name}</DialogTitle>
             <DialogDescription>
-              Escríbelo en el aparato para emparejarlo. Sirve una sola vez y vence a las {code ? time(code.expiresAt) : ""}.
+              En el aparato, abre <span className="font-mono text-foreground">{typeof window !== "undefined" ? window.location.host : ""}/aparato</span>{" "}
+              y escribe este código. Sirve una sola vez. Vence a las {code ? time(code.expiresAt) : ""}
             </DialogDescription>
           </DialogHeader>
           <p className="text-center font-mono text-4xl font-semibold tracking-[0.2em] py-4 select-all">{code?.code}</p>
