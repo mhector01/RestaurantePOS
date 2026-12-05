@@ -46,6 +46,7 @@ export default async function ProductosPage() {
       ? p.comboSlots.map((s) => ({
           name: s.name,
           quantity: s.quantity,
+          mixed: s.mixed,
           options: s.options.map((o) => ({ productId: o.productId, extraPrice: o.extraPrice })),
         }))
       : null,

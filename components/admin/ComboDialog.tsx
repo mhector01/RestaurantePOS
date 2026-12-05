@@ -27,13 +27,15 @@ export interface ComboData {
   name: string;
   price: number;
   categoryId: number;
-  slots: { name: string; quantity: number; options: { productId: number; extraPrice: number }[] }[];
+  slots: { name: string; quantity: number; mixed?: boolean; options: { productId: number; extraPrice: number }[] }[];
 }
 
 interface SlotState {
   key: number;
   name: string;
   quantity: number;
+  /** Se pueden repartir las unidades entre varias opciones (ej. cubeta de cervezas). */
+  mixed: boolean;
   options: { productId: number; extra: string }[];
 }
 
@@ -70,15 +72,16 @@ export function ComboDialog({
           key: i + 1,
           name: s.name,
           quantity: s.quantity,
+          mixed: !!s.mixed,
           options: s.options.map((o) => ({ productId: o.productId, extra: o.extraPrice ? String(o.extraPrice) : "" })),
         }))
-      : [{ key: 1, name: "Plato", quantity: 1, options: [] }];
+      : [{ key: 1, name: "Plato", quantity: 1, mixed: false, options: [] }];
     setSlots(initial);
     setNextKey(initial.length + 1);
   };
 
   const addSlot = (slotName: string) => {
-    setSlots((s) => [...s, { key: nextKey, name: slotName, quantity: 1, options: [] }]);
+    setSlots((s) => [...s, { key: nextKey, name: slotName, quantity: 1, mixed: false, options: [] }]);
     setNextKey((k) => k + 1);
   };
   const updateSlot = (key: number, patch: Partial<SlotState>) =>
@@ -113,6 +116,7 @@ export function ComboDialog({
         slots: slots.map((s) => ({
           name: s.name,
           quantity: s.quantity,
+          mixed: s.mixed,
           options: s.options.map((o) => ({ productId: o.productId, extraPrice: parseFloat(o.extra.replace(",", ".")) || 0 })),
         })),
       });
@@ -152,7 +156,7 @@ export function ComboDialog({
         <DialogHeader>
           <DialogTitle>{combo ? "Editar combo" : "Nuevo combo"}</DialogTitle>
           <DialogDescription>
-            Arma el combo por partes. Una parte con un solo producto va fija; con varios, el mesero elige uno al pedirlo.
+            Arma el combo por partes. Una parte con un solo producto va fija; con varios, el mesero elige uno al pedirlo (o los mezcla, si la parte lo permite).
           </DialogDescription>
         </DialogHeader>
 
@@ -220,6 +224,8 @@ export function ComboDialog({
             {slots.map((slot, idx) => {
               const used = new Set(slot.options.map((o) => o.productId));
               const fixed = slot.options.length === 1;
+              const canMix = slot.options.length > 1 && slot.quantity > 1;
+              const mixing = slot.mixed && canMix;
               return (
                 <div key={slot.key} className="rounded-2xl border bg-background/40 p-3 sm:p-4 space-y-3">
                   <div className="flex items-center gap-2">
@@ -274,7 +280,7 @@ export function ComboDialog({
                               <span className="text-xs text-muted-foreground"> · {p ? formatMoney(p.price) : ""}</span>
                             </span>
                             {!fixed && (
-                              <span className="relative w-24 shrink-0" title="Recargo si eligen esta opción">
+                              <span className="relative w-24 shrink-0" title={mixing ? "Recargo por cada unidad de esta opción" : "Recargo si eligen esta opción"}>
                                 <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">+{BUSINESS.currency}</span>
                                 <input
                                   inputMode="decimal"
@@ -331,12 +337,30 @@ export function ComboDialog({
                       );
                     })}
                   </select>
+                  {canMix && (
+                    <label className="flex items-start gap-2.5 rounded-xl border bg-card px-3 py-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={slot.mixed}
+                        onChange={(e) => updateSlot(slot.key, { mixed: e.target.checked })}
+                        className="mt-0.5 size-4 accent-primary"
+                      />
+                      <span className="text-sm leading-snug">
+                        <span className="font-medium">Se puede mezclar</span>
+                        <span className="block text-xs text-muted-foreground">
+                          El mesero reparte las {slot.quantity} unidades entre las opciones (ej. cubeta: 3 de una marca y 3 de otra).
+                        </span>
+                      </span>
+                    </label>
+                  )}
                   <p className="text-xs text-muted-foreground">
                     {slot.options.length === 0
                       ? "Sin productos todavía."
                       : fixed
                         ? `Fijo: siempre lleva ${slot.quantity > 1 ? `${slot.quantity}× ` : ""}${byId.get(slot.options[0].productId)?.name}.`
-                        : `El mesero elige 1 de ${slot.options.length}${slot.quantity > 1 ? ` (${slot.quantity} unidades)` : ""}. Recargo opcional por opción.`}
+                        : mixing
+                          ? `El mesero reparte ${slot.quantity} unidades entre ${slot.options.length} opciones. Recargo opcional por unidad.`
+                          : `El mesero elige 1 de ${slot.options.length}${slot.quantity > 1 ? ` (${slot.quantity} unidades)` : ""}. Recargo opcional por opción.`}
                   </p>
                 </div>
               );

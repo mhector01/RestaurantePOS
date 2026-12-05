@@ -56,6 +56,7 @@ async function catalog() {
             id: true,
             name: true,
             quantity: true,
+            mixed: true,
             options: {
               orderBy: [{ position: "asc" }, { id: "asc" }],
               select: { id: true, productId: true, extraPrice: true },

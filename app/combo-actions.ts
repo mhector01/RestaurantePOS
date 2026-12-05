@@ -11,6 +11,8 @@ export interface ComboInput {
   slots: {
     name: string;
     quantity: number;
+    /** Las unidades se reparten entre las opciones (ej. cubeta de cervezas de varias marcas). */
+    mixed?: boolean;
     options: { productId: number; extraPrice: number }[];
   }[];
 }
@@ -25,13 +27,16 @@ export async function saveCombo(id: number | null, input: ComboInput): Promise<{
   const slots = input.slots
     .map((s, i) => ({
       name: s.name.replace(/\s+/g, " ").trim() || `Parte ${i + 1}`,
-      quantity: Math.max(1, Math.min(20, Math.floor(s.quantity || 1))),
+      quantity: Math.max(1, Math.min(48, Math.floor(s.quantity || 1))),
       position: i,
+      mixed: !!s.mixed,
       options: s.options
         .filter((o) => o.productId)
         .map((o, j) => ({ productId: o.productId, extraPrice: Math.max(0, o.extraPrice || 0), position: j })),
     }))
-    .filter((s) => s.options.length > 0);
+    .filter((s) => s.options.length > 0)
+    // Solo se mezcla si hay de dónde: varias opciones y varias unidades
+    .map((s) => ({ ...s, mixed: s.mixed && s.options.length > 1 && s.quantity > 1 }));
   if (slots.length === 0) return { success: false, error: "Agrega al menos un producto al combo" };
 
   // Un combo no puede contener combos (evita ciclos y cocina confusa)
@@ -49,6 +54,7 @@ export async function saveCombo(id: number | null, input: ComboInput): Promise<{
           comboId: product.id,
           name: s.name,
           quantity: s.quantity,
+          mixed: s.mixed,
           position: s.position,
           options: { create: s.options },
         },

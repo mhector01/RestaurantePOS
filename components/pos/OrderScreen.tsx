@@ -168,6 +168,7 @@ export async function OrderScreen({ tableId, tableNumber, takeoutOrderId, waiter
                 id: s.id,
                 name: s.name,
                 quantity: s.quantity,
+                mixed: s.mixed,
                 options: s.options.map((o) => ({ id: o.id, productId: o.productId, name: o.product.name, extraPrice: o.extraPrice })),
               }))
             : null,

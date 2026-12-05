@@ -12,6 +12,7 @@ import { commitLocal, loadLocalState, pushQueue, resetFromSnapshot, usedByBlock,
 import { refreshSnapshot } from "@/lib/offline/sync";
 import { PinPad } from "@/components/PinPad";
 import { PosActionsProvider, type PosActions } from "@/components/pos/PosActions";
+import type { ComboSelection } from "@/lib/combo-select";
 import { Button } from "@/components/ui/button";
 import { OfflineFloor, OfflineOrder, OfflineTakeouts, type Waiter } from "./OfflineViews";
 
@@ -156,7 +157,7 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
   const actions = useMemo<PosActions>(() => {
     const ok = <T extends object>(r: { error: string } | T) => ("error" in r ? { success: false as const, error: r.error } : null);
     const value = {
-      addProductToOrder: async (tableId: number, productId: number, orderId?: number, selection?: Record<number, number>) => {
+      addProductToOrder: async (tableId: number, productId: number, orderId?: number, selection?: ComboSelection) => {
         const r = await run((s, c) => L.addItem(s, c, { tableId, productId, orderId, selection }));
         return "error" in r ? { error: r.error } : { success: true };
       },

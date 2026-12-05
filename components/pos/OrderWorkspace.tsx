@@ -26,6 +26,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmAction } from "./ConfirmAction";
 import { CheckoutDialog } from "./CheckoutDialog";
 import { ComboPicker, type ComboSlotView } from "./ComboPicker";
+import type { ComboSelection } from "@/lib/combo-select";
 import { formatMoney } from "@/lib/config";
 import { cn } from "@/lib/utils";
 
@@ -221,7 +222,7 @@ export function OrderWorkspace({
 
   const [comboOpen, setComboOpen] = useState<MenuProduct | null>(null);
 
-  const addNow = (p: MenuProduct, selection?: Record<number, number>, price = p.price, detail?: string) =>
+  const addNow = (p: MenuProduct, selection?: ComboSelection, price = p.price, detail?: string) =>
     startTransition(async () => {
       if (soldOutSet.has(p.id)) toast.warning(`Ojo: el inventario indica que ${p.name} no tiene insumos. Confirma con cocina.`);
       applyOptimistic({ type: "add", product: p, price, detail });

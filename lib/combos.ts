@@ -1,13 +1,9 @@
 import prisma from "@/lib/prisma";
 import type { Tx } from "@/lib/ops/db";
 
-export type ComboSelection = Record<number, number>; // slotId → optionId
+import { resolveSlots, type ComboSelection } from "@/lib/combo-select";
 
-export interface ResolvedPart {
-  productId: number;
-  quantity: number;
-  slotName: string;
-}
+export type { ComboSelection, ResolvedPart } from "@/lib/combo-select";
 
 /** Carga un combo con sus partes y opciones, en orden. */
 export function loadCombo(productId: number, db: Tx = prisma) {
@@ -26,23 +22,10 @@ type LoadedCombo = NonNullable<Awaited<ReturnType<typeof loadCombo>>>;
 
 /**
  * Valida lo que eligió el mesero y devuelve las partes, el recargo y una clave de la combinación.
- * Las partes con una sola opción se toman solas.
+ * Las partes con una sola opción se toman solas; las mezclables reparten sus unidades (ver lib/combo-select.ts).
  */
 export function resolveCombo(combo: LoadedCombo, selection: ComboSelection = {}) {
-  const parts: ResolvedPart[] = [];
-  let extra = 0;
-  const keys: string[] = [];
-  for (const slot of combo.comboSlots) {
-    if (slot.options.length === 0) continue;
-    const chosen =
-      slot.options.length === 1 ? slot.options[0] : slot.options.find((o) => o.id === selection[slot.id]);
-    if (!chosen) return { error: `Elige ${slot.name.toLowerCase()}` } as const;
-    parts.push({ productId: chosen.productId, quantity: slot.quantity, slotName: slot.name });
-    extra += chosen.extraPrice;
-    keys.push(`${slot.id}:${chosen.id}`);
-  }
-  if (parts.length === 0) return { error: "Este combo aún no tiene productos configurados" } as const;
-  return { parts, extra, variant: keys.join(",") } as const;
+  return resolveSlots(combo.comboSlots, selection);
 }
 
 /**
