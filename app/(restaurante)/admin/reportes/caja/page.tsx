@@ -4,13 +4,16 @@ import prisma from "@/lib/prisma";
 import { PrintAndCloseButton } from "@/components/PrintAndCloseButton";
 import { PageHeader } from "@/components/admin/AdminNav";
 import { formatMoney } from "@/lib/config";
-import { getBusiness } from "@/lib/tenant";
+import { getBusiness, getRestaurant } from "@/lib/tenant";
+import { ShiftsOverview } from "@/components/cash/ShiftsOverview";
 import { cn } from "@/lib/utils";
 import { paymentSplit } from "@/lib/payments";
 
 export const dynamic = "force-dynamic";
 
 export default async function ReportesPage() {
+  // Con turnos de caja encendidos, cada caja se cierra desde el punto de venta (docs/plan-turnos-caja.md)
+  if ((await getRestaurant())?.shiftsEnabled) return <ShiftsOverview />;
   const business = await getBusiness();
   const [ordenesPagadas, openAccounts, cashExpenses] = await Promise.all([
     prisma.order.findMany({

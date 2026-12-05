@@ -8,9 +8,31 @@ import { currentRestaurantId } from "@/lib/tenant";
 import { normalizeRtn } from "@/lib/fiscal";
 import { EXPENSE_CATEGORY_LABEL, EXPENSE_METHOD_LABEL, expenseAmounts, type TaxMode } from "@/lib/expenses";
 import { UploadError, deleteImage, saveImage } from "@/lib/uploads";
+import { syncExpenseMovement } from "@/lib/cash-movements";
+import { OpError, runOp, type Tx } from "@/lib/ops/db";
 
 type Result = { success: boolean; error?: string; id?: number };
 const clean = (v: unknown, max = 120) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/**
+ * Guarda el gasto y, con turnos de caja, lo deja en el turno abierto si se pagó con efectivo de la caja.
+ * Todo en una transacción: si el turno no permite el cambio, no se guarda nada.
+ */
+async function withShift(by: string, write: (tx: Tx) => Promise<{ id: number }>): Promise<Result> {
+  try {
+    const id = await runOp(async (tx) => {
+      const { id } = await write(tx);
+      const saved = await tx.expense.findUniqueOrThrow({ where: { id } });
+      await syncExpenseMovement(tx, saved, by);
+      return id;
+    });
+    refresh();
+    return { success: true, id };
+  } catch (e) {
+    if (e instanceof OpError) return { success: false, error: e.message };
+    throw e;
+  }
+}
 
 function refresh() {
   revalidatePath("/admin/gastos");
@@ -106,38 +128,32 @@ export async function saveExpense(id: number | null, input: ExpenseInput): Promi
     if (current.registerClosed && (current.method !== input.method || current.total !== built.data.total)) {
       return { success: false, error: "Ya entró en un cierre de caja: no se puede cambiar el monto ni la forma de pago" };
     }
-    await prisma.expense.update({
-      where: { id },
-      // Si ya estaba pagado se conserva la fecha de pago
-      data: { ...built.data, paid: current.paid && input.method !== "CREDIT" ? true : built.data.paid, paidAt: current.paidAt ?? built.data.paidAt },
-    });
-    refresh();
-    return { success: true, id };
+    return withShift(me.name, (tx) =>
+      tx.expense.update({
+        where: { id },
+        // Si ya estaba pagado se conserva la fecha de pago
+        data: { ...built.data, paid: current.paid && input.method !== "CREDIT" ? true : built.data.paid, paidAt: current.paidAt ?? built.data.paidAt },
+      })
+    );
   }
-  const created = await prisma.expense.create({ data: { ...built.data, createdBy: me.name } });
-  refresh();
-  return { success: true, id: created.id };
+  return withShift(me.name, (tx) => tx.expense.create({ data: { ...built.data, createdBy: me.name } }));
 }
 
 export async function setExpensePaid(id: number, method: string): Promise<Result> {
-  await requireAdmin();
+  const me = await requireAdmin();
   if (!EXPENSE_METHOD_LABEL[method] || method === "CREDIT") return { success: false, error: "Elige cómo se pagó" };
   const e = await prisma.expense.findUnique({ where: { id } });
   if (!e || e.status === "VOID") return { success: false, error: "El gasto no existe" };
-  await prisma.expense.update({ where: { id }, data: { paid: true, paidAt: new Date(), method } });
-  refresh();
-  return { success: true };
+  return withShift(me.name, (tx) => tx.expense.update({ where: { id }, data: { paid: true, paidAt: new Date(), method } }));
 }
 
 export async function voidExpense(id: number, reason: string): Promise<Result> {
-  await requireAdmin();
+  const me = await requireAdmin();
   const why = clean(reason, 200);
   if (why.length < 3) return { success: false, error: "Escribe el motivo de la anulación" };
   const e = await prisma.expense.findUnique({ where: { id } });
   if (!e) return { success: false, error: "El gasto no existe" };
-  await prisma.expense.update({ where: { id }, data: { status: "VOID", voidReason: why } });
-  refresh();
-  return { success: true };
+  return withShift(me.name, (tx) => tx.expense.update({ where: { id }, data: { status: "VOID", voidReason: why } }));
 }
 
 /** Foto de la factura o recibo (ya reducida por el navegador). */

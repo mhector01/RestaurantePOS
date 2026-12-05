@@ -6,6 +6,9 @@ import { WAITER_COOKIE, verifiedWaiterId } from "@/lib/waiter-session";
 import { formatElapsed, formatMoney } from "@/lib/config";
 import { PinPad } from "@/components/PinPad";
 import { WaiterChip } from "@/components/pos/WaiterChip";
+import { CashChip } from "@/components/pos/CashChip";
+import { cashState } from "@/lib/cash-server";
+import { canHandleCash } from "@/lib/cash";
 import { AutoRefresh } from "@/components/pos/AutoRefresh";
 import { NewTakeoutButton } from "@/components/pos/NewTakeoutButton";
 import { DeliverButton } from "@/components/pos/DeliverButton";
@@ -37,6 +40,7 @@ export default async function LlevarPage() {
   const waiterId = verifiedWaiterId(cookieStore.get(WAITER_COOKIE)?.value);
   const waiter = waiterId ? await prisma.user.findUnique({ where: { id: parseInt(waiterId) } }) : null;
   if (!waiter) return <PinPad />;
+  const cash = await cashState();
 
   const counter = await prisma.table.findFirst({ where: { number: 0 } });
   const orders = counter
@@ -92,6 +96,7 @@ export default async function LlevarPage() {
               {active.length} en curso · {readyList.length} listo{readyList.length === 1 ? "" : "s"} para entregar
             </p>
           </div>
+          <CashChip state={cash} canOpen={canHandleCash(waiter)} isManager={waiter.role === "ADMIN"} />
           <WaiterChip name={waiter.name} />
         </div>
       </header>

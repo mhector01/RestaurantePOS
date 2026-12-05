@@ -13,6 +13,8 @@ export interface OpContext {
   waiterId: number | null;
   /** Nombre del mesero, para el registro de descuentos. */
   waiterName?: string | null;
+  /** Caja desde la que se cobra (turnos de caja; ver lib/cash-server.ts). */
+  registerId?: number | null;
 }
 
 /** Error esperado (validación): deshace la transacción y se muestra tal cual al usuario. */

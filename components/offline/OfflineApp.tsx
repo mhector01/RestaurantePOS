@@ -96,7 +96,7 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
   const run = useCallback(
     <R extends object>(fn: (s: L.LocalState, ctx: L.OpCtx) => L.Outcome<R> | Promise<L.Outcome<R>>) => {
       const next = chain.current.then(async () => {
-        const out = await fn(stateRef.current, { catalog, waiterId: waiterRef.current?.id ?? null });
+        const out = await fn(stateRef.current, { catalog, waiterId: waiterRef.current?.id ?? null, shiftId: snapshotRef.current.shiftId });
         if ("error" in out) return out;
         if (out.ops.length > 0) {
           const payment = "payment" in out ? (out.payment as LocalPayment) : undefined;

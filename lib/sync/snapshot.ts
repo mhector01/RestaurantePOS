@@ -8,6 +8,7 @@ import { getFiscalSettings } from "@/lib/invoicing";
 import { outOfStockProductIds } from "@/lib/stock";
 import { getBusiness, getRestaurant } from "@/lib/tenant";
 import { blockView } from "@/lib/sync/blocks";
+import { registerForDevice } from "@/lib/cash-server";
 
 /**
  * Versión del catálogo: cambia si se crea, edita o borra algo del menú, las mesas, los meseros
@@ -127,9 +128,17 @@ function openOrders() {
   });
 }
 
+async function deviceShiftId(device: Device) {
+  if (!(await getRestaurant())?.shiftsEnabled) return null;
+  const registerId = await registerForDevice(prisma, device.registerId);
+  if (!registerId) return null;
+  const shift = await prisma.cashShift.findFirst({ where: { registerId, status: "OPEN" }, select: { id: true } });
+  return shift?.id ?? null;
+}
+
 export async function buildSnapshot(device: Device, knownVersion?: string | null) {
   const version = await catalogVersion();
-  const [cat, outOfStock, open, blocks] = await Promise.all([
+  const [cat, outOfStock, open, blocks, shiftId] = await Promise.all([
     knownVersion === version ? null : catalog(),
     outOfStockProductIds(),
     openOrders(),
@@ -138,6 +147,7 @@ export async function buildSnapshot(device: Device, knownVersion?: string | null
       orderBy: { fromNumber: "asc" },
       include: { range: true },
     }),
+    deviceShiftId(device),
   ]);
   return {
     serverTime: new Date().toISOString(),
@@ -147,5 +157,6 @@ export async function buildSnapshot(device: Device, knownVersion?: string | null
     outOfStock,
     openOrders: open,
     invoiceBlocks: blocks.map(blockView),
+    shiftId,
   };
 }

@@ -230,6 +230,7 @@ async function applyOne(tx: Tx, device: Device, type: OpType, p: IncomingOp["pay
           deviceId: device.id,
           at,
           paymentUid: p.paymentUid,
+          shiftId: Number.isSafeInteger(p.shiftId) ? p.shiftId : null,
           lines,
           invoice,
           authorizedBy: typeof p.authorizedBy === "string" ? p.authorizedBy : null,

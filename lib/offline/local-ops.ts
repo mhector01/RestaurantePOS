@@ -53,6 +53,8 @@ export interface QueuedOp {
 }
 
 export interface OpCtx {
+  /** Turno de caja de la última copia recibida por el aparato. */
+  shiftId?: number | null;
   catalog: Catalog;
   waiterId: number | null;
   now?: Date;

@@ -1,5 +1,6 @@
 import { Trash2 } from "lucide-react";
 import prisma from "@/lib/prisma";
+import { getRestaurant } from "@/lib/tenant";
 import { deleteUser } from "@/app/actions";
 import { UserModal } from "@/components/UserModal";
 import { PageHeader } from "@/components/admin/AdminNav";
@@ -19,15 +20,19 @@ function initials(name: string) {
 }
 
 export default async function UsuariosPage() {
-  const usuarios = await prisma.user.findMany({
-    orderBy: { name: "asc" },
-    include: { _count: { select: { orders: true } } },
-  });
+  const [usuarios, restaurant] = await Promise.all([
+    prisma.user.findMany({
+      orderBy: { name: "asc" },
+      include: { _count: { select: { orders: true } } },
+    }),
+    getRestaurant(),
+  ]);
+  const shifts = restaurant?.shiftsEnabled === true;
 
   return (
     <>
       <PageHeader title="Personal" description="Quién puede tomar pedidos y cobrar.">
-        <UserModal />
+        <UserModal shifts={shifts} />
       </PageHeader>
 
       {usuarios.length === 0 ? (
@@ -50,6 +55,11 @@ export default async function UsuariosPage() {
                       Encargado
                     </span>
                   )}
+                  {shifts && u.role !== "ADMIN" && u.canHandleCash && (
+                    <span className="ml-2 align-middle text-[10px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-emerald-500/15 text-emerald-400">
+                      Cajero
+                    </span>
+                  )}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {u._count.orders} cuenta{u._count.orders === 1 ? "" : "s"} atendida{u._count.orders === 1 ? "" : "s"}
@@ -57,7 +67,7 @@ export default async function UsuariosPage() {
               </div>
               <PinReveal pin={u.pin} />
               <div className="flex">
-                <UserModal user={{ id: u.id, name: u.name, pin: u.pin, role: u.role }} />
+                <UserModal shifts={shifts} user={{ id: u.id, name: u.name, pin: u.pin, role: u.role, canHandleCash: u.canHandleCash }} />
                 <ConfirmAction
                   title={`¿Eliminar a ${u.name}?`}
                   description="Ya no podrá entrar con su PIN. Si tiene ventas registradas no se podrá eliminar."
