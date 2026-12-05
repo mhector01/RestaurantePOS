@@ -5,6 +5,9 @@ import { EXPENSE_CATEGORY_LABEL, EXPENSE_METHOD_LABEL, expenseCost } from "@/lib
 import type { Cell, Section, Sheet } from "@/lib/xlsx";
 import { MOVEMENT_LABEL, movementSign } from "@/lib/cash";
 import { cashFilter, movementHistory, shiftHistory, type CashFilter } from "@/lib/cash-history";
+import { shiftSummary } from "@/lib/shift-summary";
+import { PAYMENT_LABEL } from "@/lib/config";
+import { paymentSplit } from "@/lib/payments";
 
 // Contenido de las descargas de reportes (Excel o CSV). Cada reporte es una o varias hojas.
 
@@ -492,3 +495,200 @@ const REPORTS = {
 export type ReportKind = keyof typeof REPORTS;
 export const isReportKind = (k: string): k is ReportKind => k in REPORTS;
 export const reportExport = (kind: ReportKind) => REPORTS[kind];
+
+// ---------------------------------------------------------------------------
+// Reporte de UN turno de caja (?tipo=turno&id=N): resumen del arqueo, movimientos y cobros
+// ---------------------------------------------------------------------------
+
+const stamp = (d: Date) => d.toLocaleString("es-HN", { dateStyle: "short", timeStyle: "short" });
+
+export async function shiftExport(id: number) {
+  const s = await shiftSummary(id);
+  if (!s) return null;
+  const payments = await prisma.payment.findMany({
+    where: { shiftId: id },
+    orderBy: { createdAt: "asc" },
+    select: {
+      id: true,
+      createdAt: true,
+      amount: true,
+      tip: true,
+      discount: true,
+      method: true,
+      cardAmount: true,
+      mixedWith: true,
+      reference: true,
+      syncedAt: true,
+      order: { select: { id: true, name: true, table: { select: { number: true } }, user: { select: { name: true } } } },
+      invoices: { select: { number: true, status: true } },
+    },
+  });
+  const closed = s.status === "CLOSED";
+  // Mismo criterio que shiftSummary: llegó al servidor después de que se registró el cierre
+  const shiftRow = await prisma.cashShift.findUnique({ where: { id }, select: { closedAt: true, closeRecordedAt: true } });
+  const recorded = shiftRow?.closeRecordedAt ?? shiftRow?.closedAt ?? null;
+  const late = (p: (typeof payments)[number]) => closed && !!recorded && !!p.syncedAt && p.syncedAt > recorded;
+  const diff = s.difference;
+  const result = diff === null ? "—" : diff === 0 ? "Cuadra" : diff < 0 ? "Faltante" : "Sobrante";
+  const activeMoves = s.movements.filter((m) => m.status === "ACTIVE");
+
+  const summary: Sheet = {
+    name: "Resumen",
+    sections: [
+      {
+        title: "Turno",
+        columns: [{ header: "Dato" }, { header: "Valor" }],
+        rows: [
+          ["Caja", s.registerName],
+          ["Turno", `#${s.id}`],
+          ["Estado", closed ? "Cerrado" : "Abierto (lo que va hasta ahora)"],
+          ["Abrió", `${s.openedByName} · ${stamp(s.openedAt)}`],
+          ["Cerró", closed ? [s.closedByName, s.closedAt ? stamp(s.closedAt) : null].filter(Boolean).join(" · ") : "—"],
+          ...(s.closeNote ? [["Nota del cierre", s.closeNote] as Cell[]] : []),
+        ],
+      },
+      {
+        title: "Arqueo de efectivo",
+        columns: [{ header: "Concepto" }, { header: "Monto", type: "money" }],
+        rows: [
+          ["Fondo inicial", s.openingCash],
+          ["+ Ventas en efectivo", s.sales.cash],
+          ["+ Propinas en efectivo", s.tips.cash],
+          ["+ Entradas", s.moved.DEPOSIT],
+          ["− Retiros", -s.moved.WITHDRAWAL],
+          ["− Gastos", -s.moved.EXPENSE],
+          ["− Propinas entregadas", -s.moved.TIP_PAYOUT],
+          ["Efectivo esperado", s.expectedCash],
+          ...(closed ? ([["Efectivo contado", s.countedCash ?? 0]] as Cell[][]) : []),
+        ],
+        total: closed ? [`Diferencia (${result})`, diff ?? 0] : undefined,
+        note: s.latePayments.count
+          ? `${s.latePayments.count} cobro(s) llegaron de un aparato después del cierre (${s.latePayments.sales.toFixed(2)}; efectivo con propina ${s.latePayments.cash.toFixed(2)}): no están en este arqueo.`
+          : undefined,
+      },
+      {
+        title: "Ventas por forma de pago",
+        columns: [{ header: "Forma de pago" }, { header: "Cobros", type: "int" }, { header: "Monto", type: "money" }],
+        rows: [
+          ["Efectivo", s.counts.CASH, s.sales.cash],
+          ["Tarjeta", s.counts.CARD, s.sales.card],
+          ["Transferencia", s.counts.TRANSFER, s.sales.transfer],
+          ...(s.counts.MIXED ? ([["Mixtos (ya repartidos arriba)", s.counts.MIXED, null]] as Cell[][]) : []),
+        ],
+        total: ["Total vendido", s.counts.total, s.sales.total],
+        note: "Sin propinas. Un pago mixto se reparte entre efectivo y tarjeta o transferencia.",
+      },
+      {
+        title: "Descuentos y propinas",
+        columns: [{ header: "Concepto" }, { header: "Monto", type: "money" }],
+        rows: [
+          ["Descuentos dados", s.discounts],
+          ["Propinas en efectivo", s.tips.cash],
+          ["Propinas con tarjeta o transferencia", s.tips.other],
+        ],
+        total: ["Total propinas", s.tips.total],
+      },
+      ...(s.byWaiter.length
+        ? [
+            {
+              title: "Por mesero",
+              columns: [{ header: "Mesero" }, { header: "Cuentas", type: "int" }, { header: "Ventas", type: "money" }, { header: "Propinas", type: "money" }],
+              rows: s.byWaiter.map((w) => [w.name, w.count, w.total, s.tipsByWaiter.find((t) => t.name === w.name)?.amount ?? 0]),
+            } satisfies Section,
+          ]
+        : []),
+    ],
+  };
+
+  const movements: Sheet = {
+    name: "Movimientos",
+    sections: [
+      {
+        columns: [
+          { header: "Hora", type: "datetime" },
+          { header: "Tipo" },
+          { header: "Monto", type: "money" },
+          { header: "Motivo" },
+          { header: "Hizo" },
+          { header: "Autorizó" },
+          { header: "Estado" },
+        ],
+        rows: s.movements.map((m) => [
+          m.createdAt,
+          MOVEMENT_LABEL[m.type] ?? m.type,
+          m.status === "VOID" ? 0 : movementSign(m.type) * m.amount,
+          m.reason,
+          m.userName,
+          m.authorizedByName ?? "",
+          m.status === "VOID" ? `ANULADO (${m.amount.toFixed(2)})${m.voidReason ? `: ${m.voidReason}` : ""}` : "Activo",
+        ]),
+        total: [null, `${activeMoves.length} movimientos`, sumOf(activeMoves, (m) => movementSign(m.type) * m.amount), "", "", "", ""],
+        note: "Salidas en negativo y entradas en positivo. Los anulados no cuentan.",
+      },
+    ],
+  };
+
+  const charges: Sheet = {
+    name: "Cobros",
+    sections: [
+      {
+        columns: [
+          { header: "Hora", type: "datetime" },
+          { header: "Cuenta" },
+          { header: "Mesero" },
+          { header: "Forma de pago" },
+          { header: "Efectivo", type: "money" },
+          { header: "Tarjeta", type: "money" },
+          { header: "Transferencia", type: "money" },
+          { header: "Total", type: "money" },
+          { header: "Propina", type: "money" },
+          { header: "Descuento", type: "money" },
+          { header: "Factura" },
+          { header: "Nota" },
+        ],
+        rows: payments.map((p) => {
+          const sp = paymentSplit(p);
+          const table = p.order.table?.number;
+          const account = table ? `Mesa ${table}` : p.order.name ? `Para llevar: ${p.order.name}` : `Cuenta #${p.order.id}`;
+          const invoice = p.invoices.map((i) => (i.status === "VOID" ? `${i.number} (anulada)` : i.number)).join(", ");
+          return [
+            p.createdAt,
+            account,
+            p.order.user?.name ?? "",
+            PAYMENT_LABEL[p.method] ?? p.method,
+            sp.cash,
+            sp.card,
+            sp.transfer,
+            p.amount,
+            p.tip,
+            p.discount,
+            invoice,
+            late(p) ? "Llegó después del cierre" : p.reference ? `Ref. ${p.reference}` : "",
+          ];
+        }),
+        total: [
+          null,
+          `${payments.length} cobros`,
+          "",
+          "",
+          sumOf(payments, (p) => paymentSplit(p).cash),
+          sumOf(payments, (p) => paymentSplit(p).card),
+          sumOf(payments, (p) => paymentSplit(p).transfer),
+          sumOf(payments, (p) => p.amount),
+          sumOf(payments, (p) => p.tip),
+          sumOf(payments, (p) => p.discount),
+          "",
+          "",
+        ],
+      },
+    ],
+  };
+
+  const day = (d: Date) => d.toLocaleDateString("es-HN", { day: "2-digit", month: "2-digit", year: "numeric" });
+  return {
+    title: `Turno de caja #${s.id} · ${s.registerName}`,
+    period: closed && s.closedAt ? `${stamp(s.openedAt)} al ${stamp(s.closedAt)}` : `desde ${stamp(s.openedAt)} (abierto)`,
+    file: `turno-${s.id}-${day(s.openedAt).split("/").reverse().join("-")}`,
+    sheets: [summary, movements, charges],
+  };
+}
