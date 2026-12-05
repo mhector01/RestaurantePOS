@@ -19,6 +19,7 @@ import {
   removeProductFromOrder,
   setOrderName,
 } from "@/app/actions";
+import { addCashMovement, chooseRegister, closeShift, openShift, voidCashMovement } from "@/app/cash-actions";
 
 /**
  * Lo que hacen los botones de las pantallas de servicio (mesas, pedido, cobro, para llevar, PIN).
@@ -42,6 +43,12 @@ export interface PosActions {
   enableCounter: typeof enableCounter;
   loginWaiter: typeof loginWaiter;
   logoutWaiter: typeof logoutWaiter;
+  /** Turnos de caja (botón de la caja). Sin conexión se guardan en el aparato (lib/offline/local-cash.ts). */
+  openShift: typeof openShift;
+  addCashMovement: typeof addCashMovement;
+  voidCashMovement: typeof voidCashMovement;
+  closeShift: typeof closeShift;
+  chooseRegister: typeof chooseRegister;
   /** Ir a otra pantalla de servicio ("/", "/mesa/3", "/llevar/12"…). */
   navigate: (href: string) => void;
   /** Volver a leer los datos de la pantalla actual. */
@@ -65,6 +72,11 @@ const SERVER_ACTIONS = {
   enableCounter,
   loginWaiter,
   logoutWaiter,
+  openShift,
+  addCashMovement,
+  voidCashMovement,
+  closeShift,
+  chooseRegister,
 } satisfies Omit<PosActions, "navigate" | "refresh" | "Link">;
 
 const PosActionsContext = createContext<PosActions | null>(null);

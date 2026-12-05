@@ -71,12 +71,16 @@ async function catalog() {
       select: { id: true, number: true, areaId: true, shape: true, seats: true, x: true, y: true },
     }),
     // Solo el hash del PIN, nunca el PIN (ver lib/pin.ts)
-    prisma.user.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, role: true, pinHash: true } }),
+    prisma.user.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, role: true, pinHash: true, canHandleCash: true } }),
   ]);
   return {
     business,
     rules: {
       pinKey: restaurant?.pinKey ?? "",
+      // Turnos de caja (docs/plan-turnos-caja.md)
+      shiftsEnabled: restaurant?.shiftsEnabled ?? false,
+      withdrawalLimit: restaurant?.withdrawalLimit ?? 0,
+      blindClose: restaurant?.blindClose ?? true,
       discountLimit: restaurant?.discountLimit ?? 10,
       seniorPercent: restaurant?.seniorPercent ?? 25,
       tipEnabled: restaurant?.tipEnabled ?? true,
@@ -129,17 +133,36 @@ function openOrders() {
   });
 }
 
-async function deviceShiftId(device: Device) {
+/**
+ * Caja del aparato y su turno abierto (con sus movimientos), para que pueda seguir sin conexión:
+ * cobrar en ese turno, anotar movimientos y cerrarlo. null con los turnos apagados.
+ */
+async function deviceCash(device: Device) {
   if (!(await getRestaurant())?.shiftsEnabled) return null;
   const registerId = await registerForDevice(prisma, device.registerId);
-  if (!registerId) return null;
-  const shift = await prisma.cashShift.findFirst({ where: { registerId, status: "OPEN" }, select: { id: true } });
-  return shift?.id ?? null;
+  if (!registerId) return { register: null, shift: null };
+  const [register, shift] = await Promise.all([
+    prisma.cashRegister.findUnique({ where: { id: registerId }, select: { id: true, name: true } }),
+    prisma.cashShift.findFirst({
+      where: { registerId, status: "OPEN" },
+      select: {
+        id: true,
+        openingCash: true,
+        openedByName: true,
+        openedAt: true,
+        movements: {
+          orderBy: { createdAt: "asc" },
+          select: { id: true, type: true, amount: true, reason: true, userName: true, authorizedByName: true, status: true, voidReason: true, createdAt: true },
+        },
+      },
+    }),
+  ]);
+  return { register, shift };
 }
 
 export async function buildSnapshot(device: Device, knownVersion?: string | null) {
   const version = await catalogVersion();
-  const [cat, outOfStock, open, blocks, shiftId] = await Promise.all([
+  const [cat, outOfStock, open, blocks, cash] = await Promise.all([
     knownVersion === version ? null : catalog(),
     outOfStockProductIds(),
     openOrders(),
@@ -148,7 +171,7 @@ export async function buildSnapshot(device: Device, knownVersion?: string | null
       orderBy: { fromNumber: "asc" },
       include: { range: true },
     }),
-    deviceShiftId(device),
+    deviceCash(device),
   ]);
   return {
     serverTime: new Date().toISOString(),
@@ -158,6 +181,8 @@ export async function buildSnapshot(device: Device, knownVersion?: string | null
     outOfStock,
     openOrders: open,
     invoiceBlocks: blocks.map(blockView),
-    shiftId,
+    /** Turno abierto de la caja del aparato (lo usan los cobros sin conexión). */
+    shiftId: cash?.shift?.id ?? null,
+    cash,
   };
 }

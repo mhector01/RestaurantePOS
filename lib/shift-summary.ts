@@ -69,7 +69,9 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
   const waiters = new Map<string, { total: number; orders: Set<number> }>();
   for (const p of shift.payments) {
     const s = paymentSplit(p);
-    if (shift.status === "CLOSED" && shift.closedAt && p.syncedAt && p.syncedAt > shift.closedAt) {
+    // Llegó después de que el cierre se registró en el servidor (un cierre sin conexión llega después de closedAt)
+    const closedAt = shift.closeRecordedAt ?? shift.closedAt;
+    if (shift.status === "CLOSED" && closedAt && p.syncedAt && p.syncedAt > closedAt) {
       latePayments.count += 1;
       latePayments.sales += p.amount;
       latePayments.cash += s.cash + s.tipCash;

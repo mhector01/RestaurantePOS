@@ -1,10 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Loader2, Lock, Wallet } from "lucide-react";
-import { chooseRegister, openShift } from "@/app/cash-actions";
 import type { CashState } from "@/lib/cash-server";
 import { callAction } from "@/lib/client-action";
 import { BUSINESS, formatMoney } from "@/lib/config";
@@ -14,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { cn } from "@/lib/utils";
 import { CashMovements } from "@/components/pos/CashMovements";
 import { CloseShiftForm } from "@/components/pos/CloseShiftForm";
+import { usePosActions } from "@/components/pos/PosActions";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("es-HN", { hour: "numeric", minute: "2-digit" });
 
@@ -22,7 +21,7 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString("es-HN", { hour: 
  * Muestra si hay turno abierto; si no, permite elegir la caja y abrir el turno con su fondo.
  */
 export function CashChip({ state, canOpen, isManager = false }: { state: CashState; canOpen: boolean; isManager?: boolean }) {
-  const router = useRouter();
+  const { chooseRegister, openShift, refresh } = usePosActions();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cash, setCash] = useState("");
@@ -40,7 +39,7 @@ export function CashChip({ state, canOpen, isManager = false }: { state: CashSta
     setBusy(false);
     if (!res.success) return void toast.error(res.error);
     setChanging(false);
-    router.refresh();
+    refresh();
   };
 
   const submit = async (e: React.FormEvent) => {
@@ -54,7 +53,7 @@ export function CashChip({ state, canOpen, isManager = false }: { state: CashSta
     setOpen(false);
     setCash("");
     setPin("");
-    router.refresh();
+    refresh();
   };
 
   return (
@@ -113,7 +112,17 @@ export function CashChip({ state, canOpen, isManager = false }: { state: CashSta
               ))}
             </div>
           ) : shift && closing ? (
-            <CloseShiftForm expectedCash={state.expectedCash} openAccounts={state.openAccounts} canClose={canOpen} onBack={() => setClosing(false)} />
+            <CloseShiftForm
+              expectedCash={state.expectedCash}
+              openAccounts={state.openAccounts}
+              canClose={canOpen}
+              offline={state.offline}
+              onBack={() => setClosing(false)}
+              onClosedOffline={() => {
+                setClosing(false);
+                setOpen(false);
+              }}
+            />
           ) : shift ? (
             <div className="space-y-4">
               <div className="rounded-xl border p-4 flex items-center justify-between">

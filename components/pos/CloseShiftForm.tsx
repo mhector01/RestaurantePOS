@@ -1,14 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ChevronLeft, Loader2, Lock } from "lucide-react";
-import { closeShift } from "@/app/cash-actions";
 import { callAction } from "@/lib/client-action";
 import { BUSINESS, formatMoney } from "@/lib/config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { usePosActions } from "@/components/pos/PosActions";
 
 interface Props {
   /** Esperado (null con cierre ciego: no se muestra antes de contar). */
@@ -17,11 +16,14 @@ interface Props {
   /** Quien tiene la sesión es cajero o encargado (si no, se pide el PIN de uno). */
   canClose: boolean;
   onBack: () => void;
+  offline?: boolean;
+  /** Sin conexión: el cierre queda en el aparato y el reporte se imprime al volver la conexión. */
+  onClosedOffline?: () => void;
 }
 
 /** Cierre del turno: se cuenta el efectivo y se escribe el total. Al cerrar abre el reporte para imprimirlo. */
-export function CloseShiftForm({ expectedCash, openAccounts, canClose, onBack }: Props) {
-  const router = useRouter();
+export function CloseShiftForm({ expectedCash, openAccounts, canClose, offline, onBack, onClosedOffline }: Props) {
+  const { closeShift, navigate } = usePosActions();
   const [counted, setCounted] = useState("");
   const [note, setNote] = useState("");
   const [pin, setPin] = useState("");
@@ -37,8 +39,13 @@ export function CloseShiftForm({ expectedCash, openAccounts, canClose, onBack }:
     const res = await callAction(() => closeShift({ countedCash: value, note, pin: canClose ? undefined : pin }));
     setBusy(false);
     if (!res.success) return void toast.error(res.error);
+    if (!res.shiftId) {
+      toast.success("Turno cerrado en el aparato. El reporte se puede imprimir cuando vuelva la conexión.");
+      onClosedOffline?.();
+      return;
+    }
     toast.success("Turno cerrado");
-    router.push(`/turno/${res.shiftId}?imprimir=1`);
+    navigate(`/turno/${res.shiftId}?imprimir=1`);
   };
 
   return (
@@ -69,6 +76,7 @@ export function CloseShiftForm({ expectedCash, openAccounts, canClose, onBack }:
           {expectedCash === null
             ? "Cuenta todo el efectivo, incluido el fondo inicial. El sistema te dirá después si cuadra."
             : `Debería haber ${formatMoney(expectedCash)} (con el fondo inicial).`}
+          {offline && " Sin conexión: el cierre se sube al volver el internet y el reporte se imprime entonces."}
         </span>
       </label>
       {diff !== null && diff !== 0 && (
@@ -95,7 +103,7 @@ export function CloseShiftForm({ expectedCash, openAccounts, canClose, onBack }:
         </label>
       )}
       <Button type="submit" className="w-full h-12 rounded-xl text-base" disabled={busy || (!canClose && pin.length !== 4)}>
-        {busy ? <Loader2 className="animate-spin" /> : <Lock />} Cerrar turno e imprimir
+        {busy ? <Loader2 className="animate-spin" /> : <Lock />} {offline ? "Cerrar turno" : "Cerrar turno e imprimir"}
       </Button>
     </form>
   );

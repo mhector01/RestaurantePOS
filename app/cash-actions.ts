@@ -7,11 +7,10 @@ import prisma from "@/lib/prisma";
 import { rootPrisma } from "@/lib/prisma-base";
 import { requireAdmin } from "@/lib/session";
 import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
-import { DEFAULT_REGISTER_NAME, MOVEMENT_LABEL, canHandleCash, movementSign } from "@/lib/cash";
+import { DEFAULT_REGISTER_NAME, canHandleCash, movementSign } from "@/lib/cash";
 import { lockOpenShift } from "@/lib/cash-movements";
-import { shiftSummary } from "@/lib/shift-summary";
-import { EXPENSE_CATEGORY_LABEL } from "@/lib/expenses";
 import { OpError, runOp } from "@/lib/ops/db";
+import { addMovementTx, cleanMovement, closeShiftTx, lockShiftForClose, openShiftTx } from "@/lib/ops/cash";
 import { REGISTER_COOKIE, currentRegister } from "@/lib/cash-server";
 import { WAITER_COOKIE, verifiedWaiterId } from "@/lib/waiter-session";
 import { pinWhere } from "@/lib/pin";
@@ -147,9 +146,7 @@ export async function openShift(input: { openingCash: number; pin?: string }): P
     return { success: false, error: input.pin ? `${who.name} no es cajero ni encargado` : "Solo un cajero o encargado puede abrir el turno: pide su PIN" };
   }
   try {
-    await prisma.cashShift.create({
-      data: { registerId: register.id, openingCash, openedById: who.id, openedByName: who.name },
-    });
+    await runOp((tx) => openShiftTx(tx, { registerId: register.id, openingCash, by: who }));
   } catch (e) {
     // Índice único parcial: otro navegador abrió el turno de esta caja un momento antes
     if (e && typeof e === "object" && "code" in e && e.code === "P2002") {
@@ -203,12 +200,13 @@ export async function addCashMovement(input: MovementInput): Promise<Result> {
   const ctx = await movementContext();
   if ("error" in ctx) return { success: false, error: ctx.error };
   const { session, shift } = ctx;
-  if (!MOVEMENT_LABEL[input.type]) return { success: false, error: "Elige el tipo de movimiento" };
-  const amount = Math.round(Number(input.amount) * 100) / 100;
-  if (!(amount > 0 && amount <= 10_000_000)) return { success: false, error: "Escribe el monto" };
-  const reason = clean(input.reason, 200);
-  if (reason.length < 3) return { success: false, error: "Escribe el motivo" };
-  const category = input.type === "EXPENSE" ? (EXPENSE_CATEGORY_LABEL[input.category ?? ""] ? input.category! : "OTHER") : null;
+  let amount: number;
+  try {
+    amount = cleanMovement(input).amount;
+  } catch (e) {
+    if (e instanceof OpError) return { success: false, error: e.message };
+    throw e;
+  }
 
   // Autorización: salidas arriba del límite. Un encargado se autoriza a sí mismo.
   let authorizedBy: { id: number; name: string } | null = null;
@@ -225,39 +223,7 @@ export async function addCashMovement(input: MovementInput): Promise<Result> {
   try {
     await runOp(async (tx) => {
       if (!(await lockOpenShift(tx, shift.id))) throw new OpError("El turno se cerró mientras tanto");
-      let expenseId: number | null = null;
-      if (category) {
-        const now = new Date();
-        const expense = await tx.expense.create({
-          data: {
-            date: now,
-            category,
-            description: reason,
-            hasInvoice: false,
-            exempt: amount,
-            total: amount,
-            method: "REGISTER",
-            paid: true,
-            paidAt: now,
-            shiftId: shift.id,
-            createdBy: session.name,
-          },
-        });
-        expenseId = expense.id;
-      }
-      await tx.cashMovement.create({
-        data: {
-          shiftId: shift.id,
-          type: input.type,
-          amount,
-          reason,
-          userId: session.id,
-          userName: session.name,
-          authorizedById: authorizedBy?.id ?? null,
-          authorizedByName: authorizedBy?.name ?? null,
-          expenseId,
-        },
-      });
+      await addMovementTx(tx, { ...input, shiftId: shift.id, by: session, authorizedBy });
     });
   } catch (e) {
     if (e instanceof OpError) return { success: false, error: e.message };
@@ -317,7 +283,6 @@ export async function closeShift(input: { countedCash: number; note?: string; pi
   if (!register) return { success: false, error: "Elige primero en qué caja estás" };
   const counted = Math.round(Number(input.countedCash) * 100) / 100;
   if (!(counted >= 0 && counted <= 100_000_000)) return { success: false, error: "Escribe el efectivo contado (0 o más)" };
-  const note = clean(input.note, 300);
 
   let who = session;
   if (input.pin) {
@@ -331,39 +296,11 @@ export async function closeShift(input: { countedCash: number; note?: string; pi
 
   try {
     const shiftId = await runOp(async (tx) => {
-      const rid = await currentRestaurantId();
-      // FOR UPDATE: espera a que terminen los cobros y movimientos en curso (toman el turno con FOR SHARE)
-      const rows = await tx.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "CashShift" WHERE "registerId" = ${register.id} AND "restaurantId" = ${rid} AND status = 'OPEN' FOR UPDATE`;
-      const id = rows[0]?.id;
-      if (!id) throw new OpError("Esta caja no tiene turno abierto");
-      const summary = await shiftSummary(id, tx);
-      const expected = summary!.expectedCash;
-      const difference = Math.round((counted - expected) * 100) / 100;
+      const shift = await lockShiftForClose(tx, { registerId: register.id });
+      if (!shift) throw new OpError("Esta caja no tiene turno abierto");
       // Con cierre ciego no se pide la nota: pedirla delataría que no cuadra (se recontaría hasta cuadrar)
-      if (difference !== 0 && !restaurant.blindClose && note.length < 3) {
-        throw new OpError("NOTE_REQUIRED");
-      }
-      await tx.cashShift.update({
-        where: { id },
-        data: {
-          status: "CLOSED",
-          closedById: who.id,
-          closedByName: who.name,
-          closedAt: new Date(),
-          expectedCash: expected,
-          countedCash: counted,
-          difference,
-          closeNote: note,
-        },
-      });
-      // Los gastos de la caja de este turno ya entraron en un cierre (el panel no deja cambiarles el monto)
-      await tx.expense.updateMany({ where: { shiftId: id }, data: { registerClosed: true } });
-      // Cuentas cobradas por completo en este turno: pasan a cerradas (como en el cierre de antes)
-      await tx.order.updateMany({
-        where: { status: "PAID", payments: { some: { shiftId: id }, every: { shiftId: id } } },
-        data: { status: "CLOSED" },
-      });
+      await closeShiftTx(tx, { shiftId: shift.id, countedCash: counted, note: input.note ?? "", by: who, requireNote: !restaurant.blindClose });
+      const id = shift.id;
       return id;
     });
     revalidatePath("/", "layout");

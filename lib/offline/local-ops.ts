@@ -3,6 +3,7 @@
 // subir después (formato de docs/api-sync.md). No toca IndexedDB ni el DOM: así se puede probar en Node
 // contra el servidor (scripts/pruebas-offline/local-ops-test.cjs).
 import type { Catalog, SnapshotResponse } from "./device";
+import { cashFromSnapshot, type LocalCash } from "./local-cash";
 import { resolveSlots, selectionFromVariant, type ComboSelection } from "../combo-select";
 
 export { selectionFromVariant };
@@ -46,6 +47,8 @@ export interface LocalOrder {
 }
 export interface LocalState {
   orders: LocalOrder[];
+  /** Turno de caja del aparato (lib/offline/local-cash.ts). Sin turnos de caja, null. */
+  cash?: LocalCash | null;
 }
 
 export interface QueuedOp {
@@ -67,13 +70,14 @@ export interface OpCtx {
 /** Las cuentas abiertas sin conexión llevan ids desde aquí (nunca chocan con los del servidor en la práctica). */
 export const LOCAL_ORDER_BASE = 1_000_000_000;
 
-type Snapshot = Pick<SnapshotResponse, "openOrders">;
+type Snapshot = Pick<SnapshotResponse, "openOrders"> & Partial<Pick<SnapshotResponse, "cash">>;
 
 /** Estado local a partir de lo que mandó el servidor. */
 export function stateFromSnapshot(s: Snapshot, catalog: Catalog): LocalState {
   const counterId = counterTableId(catalog);
   let lineId = 1;
   return {
+    cash: cashFromSnapshot(s.cash),
     orders: s.openOrders
       .filter((o) => o.uid)
       .map((o) => ({
@@ -117,7 +121,7 @@ export function counterTableId(catalog: Catalog) {
 // Utilidades
 // ---------------------------------------------------------------------------
 
-const clone = (s: LocalState): LocalState => structuredClone(s);
+export const clone = (s: LocalState): LocalState => structuredClone(s);
 
 function nextLineId(s: LocalState) {
   let max = 0;
@@ -137,7 +141,7 @@ export function cleanPhone(phone?: string | null) {
   return p || null;
 }
 
-function makeOp(ctx: OpCtx, type: string, payload: Record<string, unknown>): QueuedOp {
+export function makeOp(ctx: OpCtx, type: string, payload: Record<string, unknown>): QueuedOp {
   return {
     opId: (ctx.uuid ?? (() => crypto.randomUUID()))(),
     type,

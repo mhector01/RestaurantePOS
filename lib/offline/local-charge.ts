@@ -3,6 +3,7 @@
 // y lo que imprime la caja (ticket o factura con un número de su bloque).
 // Se prueba contra el servidor en scripts/pruebas-offline/local-ops-test.cjs.
 import { allocateDiscount, discountLabel, needsAuthorization, normalizeDni, type DiscountInput } from "@/lib/discounts";
+import { shiftRef } from "./local-cash";
 import {
   applyDiscountToLines,
   computeTotals,
@@ -129,6 +130,11 @@ export async function chargeLocal(
   const uuid = ctx.uuid ?? (() => crypto.randomUUID());
   const order = state.orders.find((o) => o.id === req.orderId);
   if (!order) return { error: "La cuenta no existe." };
+  // Turnos de caja: como en línea, no se cobra sin turno abierto en la caja del aparato
+  const cash = state.cash;
+  if (catalog.rules.shiftsEnabled && cash?.register && !cash.shift) {
+    return { error: "Esta caja no tiene turno abierto. Ábrelo con el botón de la caja antes de cobrar." };
+  }
 
   // Lo que se cobra
   let charged: { line: LocalLine; quantity: number }[];
@@ -270,7 +276,8 @@ export async function chargeLocal(
     payload: {
       orderUid: order.uid,
       paymentUid,
-      shiftId: ctx.shiftId ?? null,
+      // Turno del aparato: su id, o el uid si se abrió sin conexión (copias viejas: el id de ctx)
+      ...(cash ? shiftRef(state) : { shiftId: ctx.shiftId ?? null }),
       method,
       lines: charged.map(({ line, quantity }) => ({
         productId: line.productId,

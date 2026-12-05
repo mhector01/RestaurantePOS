@@ -19,6 +19,9 @@ import { OrderNameEditor } from "@/components/pos/OrderNameEditor";
 import { OrderWorkspace, type KitchenStatus, type OrderLine } from "@/components/pos/OrderWorkspace";
 import { PosLink } from "@/components/pos/PosActions";
 import { WaiterChip } from "@/components/pos/WaiterChip";
+import { CashChip } from "@/components/pos/CashChip";
+import type { CashState } from "@/lib/cash-server";
+import { canHandleCash } from "@/lib/cash";
 import { cn } from "@/lib/utils";
 
 export interface Waiter {
@@ -31,6 +34,32 @@ const userName = (catalog: Catalog, id: number | null) => (id ? (catalog.users.f
 
 function partsDetail(catalog: Catalog, parts: L.LocalPart[]) {
   return parts.map((p) => (p.quantity > 1 ? `${p.quantity}× ${productName(catalog, p.productId)}` : productName(catalog, p.productId))).join(" · ");
+}
+
+// ---------------------------------------------------------------------------
+// Caja (turnos de caja sin conexión: lib/offline/local-cash.ts)
+// ---------------------------------------------------------------------------
+
+/** El botón de la caja con el turno del aparato. Sin conexión el cierre es siempre ciego. */
+function OfflineCash({ catalog, state, waiter }: { catalog: Catalog; state: L.LocalState; waiter: Waiter }) {
+  const cash = state.cash;
+  if (!catalog.rules.shiftsEnabled || !cash) return null;
+  const shift = cash.shift;
+  const cashState: CashState = {
+    enabled: true,
+    registers: cash.register ? [cash.register] : [],
+    register: cash.register,
+    shift: shift ? { id: shift.id ?? -1, openedByName: shift.openedByName, openedAt: shift.openedAt, openingCash: shift.openingCash } : null,
+    withdrawalLimit: catalog.rules.withdrawalLimit,
+    movements: shift ? [...shift.movements].reverse() : [],
+    blindClose: true,
+    expectedCash: null,
+    openAccounts: state.orders.filter((o) => o.lines.length > 0).length,
+    offline: true,
+  };
+  const user = catalog.users.find((u) => u.id === waiter.id);
+  const person = user ? { role: user.role, canHandleCash: !!user.canHandleCash } : { role: "WAITER", canHandleCash: false };
+  return <CashChip state={cashState} canOpen={canHandleCash(person)} isManager={person.role === "ADMIN"} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -88,6 +117,7 @@ export function OfflineFloor({
             <p className="font-semibold leading-tight truncate">{catalog.business.name}</p>
             <p className="text-xs text-muted-foreground">Punto de venta · sin conexión</p>
           </div>
+          <OfflineCash catalog={catalog} state={state} waiter={waiter} />
           <OfflinePayments payments={payments} />
           <WaiterChip name={waiter.name} dark />
         </div>

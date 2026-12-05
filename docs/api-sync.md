@@ -77,6 +77,9 @@ POST /api/sync/push
 | `order.cancelTakeout` | `orderUid` |
 | `kitchen.orderReady` / `kitchen.orderServed` | `orderUid` |
 | `payment.charge` | Ver abajo. |
+| `shift.open` | Turnos de caja: `shiftUid` (UUID que pone el aparato), `openingCash`, `userId`, `userName`. Abre el turno de la caja del aparato a la hora del aparato. Si la caja ya tenía turno abierto, todo se junta con ese turno (`CONFLICT`, `result.merged`). |
+| `shift.movement` | `shiftId` o `shiftUid`, `type` (WITHDRAWAL, EXPENSE, DEPOSIT, TIP_PAYOUT), `amount`, `reason`, `category` (gastos), `userId`, `userName`, `authorizedById`, `authorizedByName`. Si el turno ya estaba cerrado, o una salida pasa del límite sin encargado, se anota igual y queda `CONFLICT`. |
+| `shift.close` | `shiftId` o `shiftUid`, `countedCash` (total), `note`, `userId`, `userName`. El servidor calcula el esperado y la diferencia. Si el turno ya estaba cerrado, no se aplica (`CONFLICT`). |
 
 `payment.charge` lleva:
 - `orderUid`, `paymentUid` (UUID del pago) y `method`;
@@ -86,7 +89,8 @@ POST /api/sync/push
   - `discount`: en un descuento por producto, `itemId` es la posición de la línea en `lines`;
   - `authorizedBy`: nombre del encargado que puso su PIN en el aparato;
   - `invoice`: `{ blockId, sequence }`;
-  - `expectedAmount`.
+  - `expectedAmount`;
+  - `shiftId` o `shiftUid`: el turno de caja del aparato al cobrar (`shiftUid` si lo abrió sin conexión).
 
 Si la cuenta ya estaba cobrada en el servidor o ya no tiene esas líneas, el pago y la factura **se guardan igual** (el cliente ya pagó y la factura se imprimió), pero no se toca la cuenta, y queda `CONFLICT`.
 
@@ -95,6 +99,7 @@ Si la cuenta ya estaba cobrada en el servidor o ya no tiene esas líneas, el pag
 `scripts/pruebas-offline/`:
 - `ops-test.cjs`: pedido y cobro en línea.
 - `sync-test.cjs`: todo lo de este documento.
+- `caja-offline-test.cjs`: turnos de caja sin conexión (`shift.*`).
 
 Corren contra una base de **prueba**:
 

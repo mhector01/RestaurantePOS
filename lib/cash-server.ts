@@ -23,6 +23,8 @@ export interface CashState {
   expectedCash: number | null;
   /** Cuentas abiertas con productos (se avisa al cerrar). */
   openAccounts: number;
+  /** Aparato sin conexión: el cierre se sube después y el reporte se imprime al volver el internet. */
+  offline?: boolean;
 }
 
 export interface CashMovementRow {
