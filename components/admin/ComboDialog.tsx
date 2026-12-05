@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Layers, Loader2, Minus, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Beer, Layers, Loader2, Minus, Pencil, Plus, Trash2, X } from "lucide-react";
 import { createCategory } from "@/app/actions";
 import { saveCombo } from "@/app/combo-actions";
 import { Button } from "@/components/ui/button";
@@ -80,10 +80,39 @@ export function ComboDialog({
     setNextKey(initial.length + 1);
   };
 
-  const addSlot = (slotName: string) => {
-    setSlots((s) => [...s, { key: nextKey, name: slotName, quantity: 1, mixed: false, options: [] }]);
+  const addSlot = (slotName: string, preset: Partial<SlotState> = {}) => {
+    const slot = { key: nextKey, name: slotName, quantity: 1, mixed: false, options: [], ...preset };
+    // Si solo está la parte vacía con que empieza un combo nuevo, se reemplaza
+    setSlots((s) => (s.length === 1 && s[0].options.length === 0 ? [slot] : [...s, slot]));
     setNextKey((k) => k + 1);
   };
+  /** Cubeta: una parte de varias unidades que el mesero reparte entre marcas. */
+  const addBucket = () => addSlot("Cervezas", { quantity: 6, mixed: true });
+
+  const names = (slot: SlotState, max = 3) => {
+    const list = slot.options.map((o) => byId.get(o.productId)?.name ?? "Producto eliminado");
+    return list.length > max ? [...list.slice(0, max), "…"] : list;
+  };
+  /** Cómo lo verá el mesero al pedir: elige una, o reparte las unidades. */
+  const preview = (slot: SlotState, mixing: boolean) => {
+    const q = slot.quantity;
+    if (slot.options.length === 0) return "Sin productos todavía.";
+    if (slot.options.length === 1) return `Fijo: siempre lleva ${q > 1 ? `${q}× ` : ""}${names(slot)[0]}.`;
+    const [a, b] = names(slot, 2);
+    if (mixing) {
+      const first = Math.ceil(q / 2);
+      return `Al pedir, el mesero reparte ${q}: por ejemplo ${first}× ${a} · ${q - first}× ${b}. Recargo opcional por unidad.`;
+    }
+    const list = names(slot);
+    const options = list.length > 1 ? `${list.slice(0, -1).join(", ")} o ${list[list.length - 1]}` : list[0];
+    return `Al pedir, el mesero elige 1: ${options}${q > 1 ? ` (las ${q} iguales)` : ""}. Recargo opcional por opción.`;
+  };
+  /** Qué falta para poder mezclar. */
+  const mixMissing = (slot: SlotState) =>
+    [
+      slot.options.length < 2 && `agrega al menos 2 productos (llevas ${slot.options.length})`,
+      slot.quantity < 2 && "sube las unidades a 2 o más",
+    ].filter(Boolean) as string[];
   const updateSlot = (key: number, patch: Partial<SlotState>) =>
     setSlots((s) => s.map((x) => (x.key === key ? { ...x, ...patch } : x)));
 
@@ -239,7 +268,9 @@ export function ComboDialog({
                       aria-label="Nombre de la parte"
                       className="flex-1 min-w-0 h-10 rounded-lg border border-input bg-card px-3 font-medium outline-none focus:border-primary"
                     />
-                    <div className="flex items-center rounded-lg border bg-card" title="Cuántas unidades lleva">
+                    <div className="flex flex-col items-center shrink-0">
+                    <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground leading-none mb-1">Unidades</span>
+                    <div className="flex items-center rounded-lg border bg-card" title="Cuántas unidades lleva esta parte">
                       <button
                         type="button"
                         aria-label="Menos"
@@ -258,6 +289,7 @@ export function ComboDialog({
                       >
                         <Plus className="size-3.5" />
                       </button>
+                    </div>
                     </div>
                     <button
                       type="button"
@@ -337,31 +369,29 @@ export function ComboDialog({
                       );
                     })}
                   </select>
-                  {canMix && (
-                    <label className="flex items-start gap-2.5 rounded-xl border bg-card px-3 py-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={slot.mixed}
-                        onChange={(e) => updateSlot(slot.key, { mixed: e.target.checked })}
-                        className="mt-0.5 size-4 accent-primary"
-                      />
-                      <span className="text-sm leading-snug">
-                        <span className="font-medium">Se puede mezclar</span>
-                        <span className="block text-xs text-muted-foreground">
-                          El mesero reparte las {slot.quantity} unidades entre las opciones (ej. cubeta: 3 de una marca y 3 de otra).
-                        </span>
+                  <label
+                    className={cn(
+                      "flex items-start gap-2.5 rounded-xl border px-3 py-2.5",
+                      canMix ? "bg-card cursor-pointer" : "bg-muted/30 opacity-70 cursor-not-allowed"
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={mixing}
+                      disabled={!canMix}
+                      onChange={(e) => updateSlot(slot.key, { mixed: e.target.checked })}
+                      className="mt-0.5 size-4 accent-primary"
+                    />
+                    <span className="text-sm leading-snug">
+                      <span className="font-medium">Se puede mezclar (cubeta)</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {canMix
+                          ? `El mesero reparte las ${slot.quantity} unidades entre las opciones, por ejemplo 3 de una marca y 3 de otra.`
+                          : `Para mezclar: ${mixMissing(slot).join(" y ")}.`}
                       </span>
-                    </label>
-                  )}
-                  <p className="text-xs text-muted-foreground">
-                    {slot.options.length === 0
-                      ? "Sin productos todavía."
-                      : fixed
-                        ? `Fijo: siempre lleva ${slot.quantity > 1 ? `${slot.quantity}× ` : ""}${byId.get(slot.options[0].productId)?.name}.`
-                        : mixing
-                          ? `El mesero reparte ${slot.quantity} unidades entre ${slot.options.length} opciones. Recargo opcional por unidad.`
-                          : `El mesero elige 1 de ${slot.options.length}${slot.quantity > 1 ? ` (${slot.quantity} unidades)` : ""}. Recargo opcional por opción.`}
-                  </p>
+                    </span>
+                  </label>
+                  <p className="text-xs text-muted-foreground">{preview(slot, mixing)}</p>
                 </div>
               );
             })}
@@ -377,6 +407,14 @@ export function ComboDialog({
                   <Plus className="size-3.5" /> {n}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={addBucket}
+                title="Una parte de 6 cervezas que el mesero reparte entre marcas"
+                className="h-9 px-3 rounded-full border border-dashed border-primary/50 text-sm text-primary hover:bg-primary/10 inline-flex items-center gap-1"
+              >
+                <Beer className="size-3.5" /> Cubeta
+              </button>
               <button
                 type="button"
                 onClick={() => addSlot("")}
