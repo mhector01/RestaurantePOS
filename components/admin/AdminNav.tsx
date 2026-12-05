@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Armchair, BarChart3, ChefHat, FileText, HandCoins, LayoutDashboard, LogOut, Package, Settings, Store, UsersRound, UtensilsCrossed } from "lucide-react";
+import { Armchair, BarChart3, CalendarDays, ChefHat, FileText, HandCoins, LayoutDashboard, LogOut, Package, Settings, Store, UsersRound, UtensilsCrossed } from "lucide-react";
 import { logoutAdmin } from "@/app/auth-actions";
 import { cn } from "@/lib/utils";
 import { BrandLogo, BrandMark } from "@/components/Brand";
@@ -13,10 +13,14 @@ const NAV = [
   { href: "/admin/productos", label: "Menú", Icon: UtensilsCrossed },
   { href: "/admin/inventario", label: "Inventario", Icon: Package },
   { href: "/admin/gastos", label: "Gastos", Icon: HandCoins },
+  { href: "/admin/eventos", label: "Eventos", Icon: CalendarDays },
   { href: "/admin/facturacion", label: "Facturas", Icon: FileText },
   { href: "/admin/mesas", label: "Plano", Icon: Armchair },
   { href: "/admin/usuarios", label: "Personal", Icon: UsersRound },
 ];
+
+/** "Eventos" solo aparece si el restaurante lo encendió. */
+const navFor = (events: boolean) => NAV.filter((n) => n.href !== "/admin/eventos" || events);
 
 function useActive() {
   const pathname = usePathname();
@@ -50,11 +54,13 @@ export function AdminSidebar({
   account,
   stockAlerts = 0,
   fiscalAlerts = 0,
+  events = false,
 }: {
   business: string;
   account: NavAccount;
   stockAlerts?: number;
   fiscalAlerts?: number;
+  events?: boolean;
 }) {
   const isActive = useActive();
   return (
@@ -67,7 +73,7 @@ export function AdminSidebar({
       </div>
 
       <nav className="flex-1 shrink-0 p-3 space-y-1">
-        {NAV.map(({ href, label, Icon }) => (
+        {navFor(events).map(({ href, label, Icon }) => (
           <Link
             key={href}
             href={href}
@@ -135,11 +141,13 @@ export function AdminMobileNav({
   business,
   stockAlerts = 0,
   fiscalAlerts = 0,
+  events = false,
 }: {
   business: string;
   account: NavAccount;
   stockAlerts?: number;
   fiscalAlerts?: number;
+  events?: boolean;
 }) {
   const isActive = useActive();
   return (
@@ -160,8 +168,11 @@ export function AdminMobileNav({
         </form>
       </header>
 
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-card border-t grid grid-cols-8 pb-[env(safe-area-inset-bottom)]">
-        {NAV.map(({ href, label, Icon }) => (
+      <nav
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-card border-t grid pb-[env(safe-area-inset-bottom)]"
+        style={{ gridTemplateColumns: `repeat(${navFor(events).length}, minmax(0, 1fr))` }}
+      >
+        {navFor(events).map(({ href, label, Icon }) => (
           <Link
             key={href}
             href={href}

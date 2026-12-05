@@ -40,6 +40,9 @@ model Restaurant {
   shiftsEnabled   Boolean   @default(false)
   withdrawalLimit Float     @default(0) // Retiro o gasto de la caja sin PIN de administrador hasta este monto (0 = siempre pide)
   blindClose      Boolean   @default(true) // Al cerrar, el cajero cuenta sin ver cuánto debería haber
+  // Eventos y encargos (cotizaciones con anticipos). Apagado = no aparece en el panel.
+  eventsEnabled   Boolean   @default(false)
+  eventTypes      String[]  @default(["Cena navideña", "Graduación", "Bautizo", "Cumpleaños", "Boda", "Encargo"])
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -79,6 +82,9 @@ model Restaurant {
   cashRegisters        CashRegister[]
   cashShifts           CashShift[]
   cashMovements        CashMovement[]
+  events               Event[]
+  eventItems           EventItem[]
+  eventPayments        EventPayment[]
 }
 
 // Nuestras tablas
@@ -146,6 +152,7 @@ model Product {
 
   orderItems   OrderItem[]
   kitchenItems KitchenItem[]
+  eventItems   EventItem[]
   recipe       RecipeItem[] // Insumos que se descuentan del inventario al venderlo
 
   // Combos: un producto que agrupa otros (ej. hamburguesa + papas + bebida a elegir)
@@ -906,31 +913,31 @@ model CashRegister {
 // Turno de una caja: se abre con un fondo y se cierra contando el efectivo por total.
 // Solo puede haber un turno OPEN por caja (índice único parcial en la migración).
 model CashShift {
-  id           Int            @id @default(autoincrement())
-  restaurantId Int            @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
-  restaurant   Restaurant     @relation(fields: [restaurantId], references: [id])
-  registerId   Int
-  register     CashRegister   @relation(fields: [registerId], references: [id])
-  status       String         @default("OPEN") // OPEN o CLOSED
-  openingCash  Float // Fondo inicial
-  openedById   Int?
-  openedBy     User?          @relation("ShiftOpenedBy", fields: [openedById], references: [id], onDelete: SetNull)
-  openedByName String // Copia del nombre, por si la persona se borra después
-  openedAt     DateTime       @default(now())
-  closedById   Int?
-  closedBy     User?          @relation("ShiftClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
-  closedByName String?
-  closedAt     DateTime?
+  id              Int            @id @default(autoincrement())
+  restaurantId    Int            @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant      Restaurant     @relation(fields: [restaurantId], references: [id])
+  registerId      Int
+  register        CashRegister   @relation(fields: [registerId], references: [id])
+  status          String         @default("OPEN") // OPEN o CLOSED
+  openingCash     Float // Fondo inicial
+  openedById      Int?
+  openedBy        User?          @relation("ShiftOpenedBy", fields: [openedById], references: [id], onDelete: SetNull)
+  openedByName    String // Copia del nombre, por si la persona se borra después
+  openedAt        DateTime       @default(now())
+  closedById      Int?
+  closedBy        User?          @relation("ShiftClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
+  closedByName    String?
+  closedAt        DateTime?
   closeRecordedAt DateTime? // Cuándo llegó el cierre al servidor (un aparato sin conexión lo sube después)
-  expectedCash Float? // Lo que debía haber en el cajón al cerrar
-  countedCash  Float? // Lo que se contó (por total)
-  difference   Float? // contado − esperado: negativo = faltante, positivo = sobrante
-  closeNote    String         @default("")
-  payments     Payment[]
-  expenses     Expense[]
-  movements    CashMovement[]
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
+  expectedCash    Float? // Lo que debía haber en el cajón al cerrar
+  countedCash     Float? // Lo que se contó (por total)
+  difference      Float? // contado − esperado: negativo = faltante, positivo = sobrante
+  closeNote       String         @default("")
+  payments        Payment[]
+  expenses        Expense[]
+  movements       CashMovement[]
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
 
   @@index([restaurantId, openedAt])
   @@index([registerId, status])
@@ -960,4 +967,74 @@ model CashMovement {
 
   @@index([restaurantId, createdAt])
   @@index([shiftId])
+}
+
+// ---------------------------------------------------------------------------
+// EVENTOS Y ENCARGOS: cotización (graduación, bautizo, cena navideña, pedido para llevar…),
+// anticipos y saldo. Solo se usan si Restaurant.eventsEnabled está encendido.
+// ---------------------------------------------------------------------------
+
+model Event {
+  id            Int            @id @default(autoincrement())
+  restaurantId  Int            @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant    Restaurant     @relation(fields: [restaurantId], references: [id])
+  number        Int // Número de cotización del restaurante (1, 2, 3…)
+  type          String // Uno de Restaurant.eventTypes (o el que tenía al crearse)
+  title         String         @default("") // "Graduación de Ana", "Cena de la empresa X"
+  customerName  String
+  customerPhone String         @default("")
+  date          DateTime // Cuándo es el evento o cuándo se entrega el encargo
+  guests        Int? // Personas
+  place         String         @default("") // Salón, a domicilio, para llevar…
+  notes         String         @default("")
+  status        String         @default("QUOTE") // QUOTE (cotización), CONFIRMED, DONE, CANCELLED
+  total         Float          @default(0) // Suma de las líneas
+  paid          Float          @default(0) // Suma de los anticipos activos
+  cancelReason  String?
+  createdBy     String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  items         EventItem[]
+  payments      EventPayment[]
+
+  @@unique([restaurantId, number])
+  @@index([restaurantId, date])
+}
+
+// Línea de la cotización. El nombre y el precio se pueden cambiar (el plato se arma según la ocasión);
+// productId solo dice de qué plato del menú salió.
+model EventItem {
+  id           Int        @id @default(autoincrement())
+  restaurantId Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  eventId      Int
+  event        Event      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  productId    Int?
+  product      Product?   @relation(fields: [productId], references: [id], onDelete: SetNull)
+  name         String
+  quantity     Float
+  unitPrice    Float
+  position     Int        @default(0)
+
+  @@index([eventId])
+}
+
+// Anticipo o abono del cliente. No se borra: se anula con motivo.
+model EventPayment {
+  id           Int        @id @default(autoincrement())
+  restaurantId Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  eventId      Int
+  event        Event      @relation(fields: [eventId], references: [id])
+  amount       Float
+  method       String // CASH, TRANSFER, CARD
+  reference    String     @default("") // Número de transferencia o voucher
+  receivedBy   String
+  receivedAt   DateTime   @default(now())
+  status       String     @default("ACTIVE") // ACTIVE o VOID
+  voidReason   String?
+  createdAt    DateTime   @default(now())
+
+  @@index([eventId])
+  @@index([restaurantId, receivedAt])
 }
