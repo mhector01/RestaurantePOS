@@ -38,7 +38,16 @@ export interface ShiftSummary {
     createdAt: Date;
   }[];
   /** Totales de movimientos activos por tipo. */
-  moved: { WITHDRAWAL: number; EXPENSE: number; DEPOSIT: number; TIP_PAYOUT: number };
+  moved: { WITHDRAWAL: number; EXPENSE: number; DEPOSIT: number; TIP_PAYOUT: number; EVENT_DEPOSIT: number; EVENT_REFUND: number };
+  /**
+   * Anticipos de eventos recibidos en este turno (no son venta: la venta se registra al cobrar el evento).
+   * Los de efectivo ya están en los movimientos (EVENT_DEPOSIT); los demás solo se informan.
+   */
+  eventDeposits: {
+    cash: number;
+    other: number;
+    items: { number: number | null; eventNumber: number; customer: string; method: string; amount: number; status: string }[];
+  };
   /** Efectivo que debe haber: fondo + ventas y propinas en efectivo + entradas − salidas. */
   expectedCash: number;
   countedCash: number | null;
@@ -56,6 +65,10 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
       register: { select: { name: true } },
       payments: { select: { amount: true, tip: true, method: true, cardAmount: true, mixedWith: true, discount: true, syncedAt: true, order: { select: { id: true, user: { select: { name: true } } } } } },
       movements: { orderBy: { createdAt: "asc" } },
+      eventPayments: {
+        orderBy: { receivedAt: "asc" },
+        select: { number: true, method: true, amount: true, status: true, event: { select: { number: true, customerName: true } } },
+      },
     },
   });
   if (!shift) return null;
@@ -96,7 +109,7 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
   }
   tips.total = tips.cash + tips.other;
 
-  const moved = { WITHDRAWAL: 0, EXPENSE: 0, DEPOSIT: 0, TIP_PAYOUT: 0 };
+  const moved = { WITHDRAWAL: 0, EXPENSE: 0, DEPOSIT: 0, TIP_PAYOUT: 0, EVENT_DEPOSIT: 0, EVENT_REFUND: 0 };
   let movedNet = 0;
   for (const mv of shift.movements) {
     if (mv.status !== "ACTIVE") continue;
@@ -134,7 +147,26 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
       voidReason: m.voidReason,
       createdAt: m.createdAt,
     })),
-    moved: { WITHDRAWAL: round2(moved.WITHDRAWAL), EXPENSE: round2(moved.EXPENSE), DEPOSIT: round2(moved.DEPOSIT), TIP_PAYOUT: round2(moved.TIP_PAYOUT) },
+    moved: {
+      WITHDRAWAL: round2(moved.WITHDRAWAL),
+      EXPENSE: round2(moved.EXPENSE),
+      DEPOSIT: round2(moved.DEPOSIT),
+      TIP_PAYOUT: round2(moved.TIP_PAYOUT),
+      EVENT_DEPOSIT: round2(moved.EVENT_DEPOSIT),
+      EVENT_REFUND: round2(moved.EVENT_REFUND),
+    },
+    eventDeposits: {
+      cash: round2(moved.EVENT_DEPOSIT),
+      other: round2(shift.eventPayments.filter((p) => p.status === "ACTIVE" && p.method !== "CASH").reduce((a, p) => a + p.amount, 0)),
+      items: shift.eventPayments.map((p) => ({
+        number: p.number,
+        eventNumber: p.event.number,
+        customer: p.event.customerName,
+        method: p.method,
+        amount: p.amount,
+        status: p.status,
+      })),
+    },
     // Cerrado: el esperado que se guardó al cerrar (no cambia aunque luego se edite algo)
     expectedCash: shift.status === "CLOSED" && shift.expectedCash !== null ? shift.expectedCash : expectedCash,
     countedCash: shift.countedCash,

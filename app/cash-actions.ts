@@ -7,7 +7,7 @@ import prisma from "@/lib/prisma";
 import { rootPrisma } from "@/lib/prisma-base";
 import { requireAdmin } from "@/lib/session";
 import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
-import { DEFAULT_REGISTER_NAME, canHandleCash, movementSign } from "@/lib/cash";
+import { DEFAULT_REGISTER_NAME, canHandleCash, isManualMovement, movementSign } from "@/lib/cash";
 import { lockOpenShift } from "@/lib/cash-movements";
 import { OpError, runOp } from "@/lib/ops/db";
 import { addMovementTx, cleanMovement, closeShiftTx, lockShiftForClose, openShiftTx } from "@/lib/ops/cash";
@@ -250,6 +250,7 @@ export async function voidCashMovement(id: number, rawReason: string, pin?: stri
     await runOp(async (tx) => {
       const mv = await tx.cashMovement.findFirst({ where: { id, shiftId: ctx.shift.id, status: "ACTIVE" } });
       if (!mv) throw new OpError("Ese movimiento ya no está en el turno abierto");
+      if (!isManualMovement(mv.type)) throw new OpError("Los anticipos de eventos se anulan desde el panel (Eventos)");
       if (!(await lockOpenShift(tx, mv.shiftId))) throw new OpError("El turno se cerró mientras tanto");
       const why = `${reason} (anuló ${by.name})`;
       await tx.cashMovement.update({ where: { id }, data: { status: "VOID", voidReason: why } });

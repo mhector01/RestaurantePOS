@@ -1,7 +1,8 @@
-import { ArrowDownLeft, ArrowUpRight, Banknote, CreditCard, HandCoins, Landmark, Receipt, Scale, Wallet } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Banknote, CalendarDays, CreditCard, HandCoins, Landmark, Receipt, Scale, Wallet } from "lucide-react";
 import { formatMoney } from "@/lib/config";
 import { MOVEMENT_LABEL, movementSign } from "@/lib/cash";
 import type { ShiftSummary } from "@/lib/shift-summary";
+import { EVENT_PAYMENT_METHOD_LABEL } from "@/lib/events";
 import { cn } from "@/lib/utils";
 
 const when = (d: Date) => d.toLocaleString("es-HN", { dateStyle: "medium", timeStyle: "short" });
@@ -31,6 +32,7 @@ export function ShiftReport({ s, business }: { s: ShiftSummary; business: string
   const active = s.movements.filter((m) => m.status === "ACTIVE");
   const closed = s.status === "CLOSED";
   const diff = s.difference;
+  const eventItems = s.eventDeposits.items.filter((d) => d.status === "ACTIVE");
 
   return (
     <>
@@ -77,12 +79,23 @@ export function ShiftReport({ s, business }: { s: ShiftSummary; business: string
             ))}
           </>
         )}
+        {eventItems.length > 0 && (
+          <>
+            <p>--------------------------------</p>
+            <p className="font-bold">Anticipos de eventos (no son venta)</p>
+            {eventItems.map((d, i) => (
+              <Row key={i} label={`#${d.eventNumber} ${d.customer} (${EVENT_PAYMENT_METHOD_LABEL[d.method] ?? d.method})`} value={formatMoney(d.amount)} />
+            ))}
+          </>
+        )}
         <p>--------------------------------</p>
         <p className="font-bold">Efectivo</p>
         <Row label="Fondo inicial" value={formatMoney(s.openingCash)} />
         <Row label="+ Ventas en efectivo" value={formatMoney(s.sales.cash)} />
         {s.tips.cash > 0 && <Row label="+ Propinas en efectivo" value={formatMoney(s.tips.cash)} />}
         {s.moved.DEPOSIT > 0 && <Row label="+ Entradas" value={formatMoney(s.moved.DEPOSIT)} />}
+        {s.moved.EVENT_DEPOSIT > 0 && <Row label="+ Anticipos de eventos" value={formatMoney(s.moved.EVENT_DEPOSIT)} />}
+        {s.moved.EVENT_REFUND > 0 && <Row label="- Devol. de anticipos" value={formatMoney(s.moved.EVENT_REFUND)} />}
         {s.moved.WITHDRAWAL > 0 && <Row label="- Retiros" value={formatMoney(s.moved.WITHDRAWAL)} />}
         {s.moved.EXPENSE > 0 && <Row label="- Gastos" value={formatMoney(s.moved.EXPENSE)} />}
         {s.moved.TIP_PAYOUT > 0 && <Row label="- Propinas entregadas" value={formatMoney(s.moved.TIP_PAYOUT)} />}
@@ -156,6 +169,8 @@ export function ShiftReport({ s, business }: { s: ShiftSummary; business: string
             <Line label="Ventas en efectivo" value={s.sales.cash} sign="+" />
             {s.tips.cash > 0 && <Line label="Propinas en efectivo" value={s.tips.cash} sign="+" />}
             {s.moved.DEPOSIT > 0 && <Line label="Entradas" value={s.moved.DEPOSIT} sign="+" />}
+            {s.moved.EVENT_DEPOSIT > 0 && <Line label="Anticipos de eventos" value={s.moved.EVENT_DEPOSIT} sign="+" />}
+            {s.moved.EVENT_REFUND > 0 && <Line label="Devoluciones de anticipos" value={s.moved.EVENT_REFUND} sign="−" />}
             {s.moved.WITHDRAWAL > 0 && <Line label="Retiros" value={s.moved.WITHDRAWAL} sign="−" />}
             {s.moved.EXPENSE > 0 && <Line label="Gastos" value={s.moved.EXPENSE} sign="−" />}
             {s.moved.TIP_PAYOUT > 0 && <Line label="Propinas entregadas" value={s.moved.TIP_PAYOUT} sign="−" />}
@@ -208,6 +223,41 @@ export function ShiftReport({ s, business }: { s: ShiftSummary; business: string
             </ul>
           )}
         </section>
+
+        {s.eventDeposits.items.length > 0 && (
+          <section className="rounded-2xl border bg-card overflow-hidden">
+            <div className="p-5 flex items-center gap-2">
+              <CalendarDays className="size-5 text-primary" />
+              <div>
+                <h2 className="font-semibold">Anticipos de eventos</h2>
+                <p className="text-sm text-muted-foreground">
+                  Dinero recibido a cuenta de eventos y encargos. No es venta: se factura al cobrar el evento. Solo el efectivo
+                  entra en el esperado.
+                </p>
+              </div>
+            </div>
+            <ul className="divide-y border-t">
+              {s.eventDeposits.items.map((d, i) => (
+                <li key={i} className={cn("px-5 py-3 flex justify-between gap-3 text-sm", d.status === "VOID" && "opacity-50")}>
+                  <span className="min-w-0">
+                    <span className="font-medium">{d.customer}</span>
+                    <span className="text-muted-foreground">
+                      {" "}
+                      · cotización #{d.eventNumber}
+                      {d.number ? ` · comprobante #${d.number}` : ""} · {EVENT_PAYMENT_METHOD_LABEL[d.method] ?? d.method}
+                      {d.status === "VOID" ? " · anulado" : ""}
+                    </span>
+                  </span>
+                  <span className={cn("font-semibold tabular", d.status === "VOID" && "line-through")}>{formatMoney(d.amount)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="px-5 py-3 border-t text-sm flex flex-wrap gap-x-4 tabular">
+              <span>Efectivo: {formatMoney(s.eventDeposits.cash)}</span>
+              {s.eventDeposits.other > 0 && <span className="text-muted-foreground">Transferencia y tarjeta: {formatMoney(s.eventDeposits.other)} (no están en el cajón)</span>}
+            </p>
+          </section>
+        )}
 
         {s.byWaiter.length > 0 && (
           <section className="rounded-2xl border bg-card overflow-hidden">

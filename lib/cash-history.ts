@@ -1,6 +1,6 @@
 import prisma from "@/lib/prisma";
 import type { Period } from "@/lib/period";
-import { MOVEMENT_TYPES, movementSign } from "@/lib/cash";
+import { ALL_MOVEMENT_TYPES, isManualMovement, movementSign } from "@/lib/cash";
 
 // Historial de turnos de caja y de sus movimientos (Reportes → Caja), con filtros.
 
@@ -17,7 +17,7 @@ const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 /** Lee los filtros de la dirección (?caja=2&persona=Ana&tipo=WITHDRAWAL). */
 export function cashFilter(sp: { caja?: string; persona?: string; tipo?: string }): CashFilter {
   const registerId = Number(sp.caja);
-  const type = MOVEMENT_TYPES.some((t) => t.value === sp.tipo) ? sp.tipo : undefined;
+  const type = ALL_MOVEMENT_TYPES.some((t) => t.value === sp.tipo) ? sp.tipo : undefined;
   return {
     registerId: Number.isInteger(registerId) && registerId > 0 ? registerId : undefined,
     person: sp.persona?.trim() || undefined,
@@ -91,10 +91,11 @@ export async function movementHistory(period: Period, f: CashFilter) {
     include: { shift: { select: { id: true, register: { select: { name: true } } } } },
   });
   const active = movements.filter((m) => m.status === "ACTIVE");
-  const byType = MOVEMENT_TYPES.map((t) => {
+  // Los de eventos solo aparecen si hubo (los restaurantes sin eventos no los ven)
+  const byType = ALL_MOVEMENT_TYPES.map((t) => {
     const list = active.filter((m) => m.type === t.value);
     return { type: t.value, label: t.label, count: list.length, amount: round2(list.reduce((a, m) => a + m.amount, 0)) };
-  });
+  }).filter((t) => t.count > 0 || isManualMovement(t.type));
   return {
     movements,
     activeCount: active.length,

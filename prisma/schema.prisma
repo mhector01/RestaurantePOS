@@ -937,6 +937,7 @@ model CashShift {
   payments        Payment[]
   expenses        Expense[]
   movements       CashMovement[]
+  eventPayments   EventPayment[]
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 
@@ -946,25 +947,27 @@ model CashShift {
 
 // Salida o entrada de efectivo durante el turno. No se borra: se anula con motivo.
 model CashMovement {
-  id               Int        @id @default(autoincrement())
-  restaurantId     Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
-  restaurant       Restaurant @relation(fields: [restaurantId], references: [id])
+  id               Int           @id @default(autoincrement())
+  restaurantId     Int           @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant       Restaurant    @relation(fields: [restaurantId], references: [id])
   shiftId          Int
-  shift            CashShift  @relation(fields: [shiftId], references: [id])
+  shift            CashShift     @relation(fields: [shiftId], references: [id])
   type             String // WITHDRAWAL (retiro), EXPENSE (gasto), DEPOSIT (entrada de cambio), TIP_PAYOUT (propinas entregadas)
   amount           Float // Siempre positivo; el tipo dice si entra o sale
   reason           String
   userId           Int?
-  user             User?      @relation("MovementUser", fields: [userId], references: [id], onDelete: SetNull)
+  user             User?         @relation("MovementUser", fields: [userId], references: [id], onDelete: SetNull)
   userName         String
   authorizedById   Int?
-  authorizedBy     User?      @relation("MovementAuthorizedBy", fields: [authorizedById], references: [id], onDelete: SetNull)
+  authorizedBy     User?         @relation("MovementAuthorizedBy", fields: [authorizedById], references: [id], onDelete: SetNull)
   authorizedByName String? // Quien dio su PIN (si el monto pasó del límite)
   expenseId        Int? // Gasto creado en Gastos para este movimiento
-  expense          Expense?   @relation(fields: [expenseId], references: [id], onDelete: SetNull)
-  status           String     @default("ACTIVE") // ACTIVE o VOID
+  expense          Expense?      @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+  eventPaymentId   Int? // Anticipo de un evento (EVENT_DEPOSIT) o su devolución (EVENT_REFUND)
+  eventPayment     EventPayment? @relation(fields: [eventPaymentId], references: [id], onDelete: SetNull)
+  status           String        @default("ACTIVE") // ACTIVE o VOID
   voidReason       String?
-  createdAt        DateTime   @default(now())
+  createdAt        DateTime      @default(now())
 
   @@index([restaurantId, createdAt])
   @@index([shiftId])
@@ -1022,20 +1025,26 @@ model EventItem {
 
 // Anticipo o abono del cliente. No se borra: se anula con motivo.
 model EventPayment {
-  id           Int        @id @default(autoincrement())
-  restaurantId Int        @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
-  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  id           Int            @id @default(autoincrement())
+  restaurantId Int            @default(dbgenerated("(current_setting('app.restaurant_id'::text, true))::integer"))
+  restaurant   Restaurant     @relation(fields: [restaurantId], references: [id])
   eventId      Int
-  event        Event      @relation(fields: [eventId], references: [id])
+  event        Event          @relation(fields: [eventId], references: [id])
+  number       Int? // Número de comprobante de pago del restaurante (1, 2, 3…)
+  shiftId      Int? // Turno de caja en el que se recibió (en efectivo entra a esa caja)
+  shift        CashShift?     @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  movements    CashMovement[]
   amount       Float
   method       String // CASH, TRANSFER, CARD
-  reference    String     @default("") // Número de transferencia o voucher
+  reference    String         @default("") // Número de transferencia o voucher
   receivedBy   String
-  receivedAt   DateTime   @default(now())
-  status       String     @default("ACTIVE") // ACTIVE o VOID
+  receivedAt   DateTime       @default(now())
+  status       String         @default("ACTIVE") // ACTIVE o VOID
   voidReason   String?
-  createdAt    DateTime   @default(now())
+  createdAt    DateTime       @default(now())
 
+  @@unique([restaurantId, number])
   @@index([eventId])
   @@index([restaurantId, receivedAt])
+  @@index([shiftId])
 }

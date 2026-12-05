@@ -2,7 +2,7 @@
 // (app/cash-actions.ts) y las operaciones que sube un aparato que trabajó sin conexión (lib/sync/apply.ts).
 // Quién puede hacerlo (PIN, cajero, encargado) se valida antes de llamar aquí.
 import { OpError, type Tx } from "@/lib/ops/db";
-import { MOVEMENT_LABEL } from "@/lib/cash";
+import { isManualMovement } from "@/lib/cash";
 import { EXPENSE_CATEGORY_LABEL } from "@/lib/expenses";
 import { shiftSummary } from "@/lib/shift-summary";
 import { currentRestaurantId } from "@/lib/tenant";
@@ -37,7 +37,7 @@ export interface MovementData {
 
 /** Revisa y normaliza un movimiento (tipo, monto y motivo). */
 export function cleanMovement(input: MovementData) {
-  if (!MOVEMENT_LABEL[input.type]) throw new OpError("Elige el tipo de movimiento");
+  if (!isManualMovement(input.type)) throw new OpError("Elige el tipo de movimiento");
   const amount = money(input.amount);
   if (!(amount > 0 && amount <= 10_000_000)) throw new OpError("Escribe el monto");
   const reason = clean(input.reason, 200);
