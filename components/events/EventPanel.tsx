@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Ban, CheckCircle2, Loader2, Plus, RotateCcw, X } from "lucide-react";
+import { Ban, CheckCircle2, Loader2, Plus, ReceiptText, RotateCcw, X } from "lucide-react";
 import { addEventPayment, setEventStatus, voidEventPayment } from "@/app/event-actions";
 import { callAction } from "@/lib/client-action";
 import { BUSINESS, formatMoney } from "@/lib/config";
@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import type { ReceiptData } from "@/lib/quote-pdf";
+import { ReceiptDialog } from "@/components/events/ReceiptDialog";
 
 export interface PanelPayment {
   id: number;
@@ -22,6 +24,15 @@ export interface PanelPayment {
   receivedAt: string; // ya con formato
   status: string;
   voidReason: string | null;
+  /** Para el comprobante. */
+  receipt: ReceiptData;
+  /** En efectivo y el turno donde entró ya cerró: anularlo es una devolución desde una caja abierta. */
+  refundFromOpenShift: boolean;
+}
+
+export interface OpenShift {
+  id: number;
+  name: string;
 }
 
 interface Props {
@@ -31,16 +42,22 @@ interface Props {
   paid: number;
   cancelReason: string | null;
   payments: PanelPayment[];
+  /** Con turnos de caja encendidos: las cajas abiertas (el efectivo entra a una de ellas). */
+  shifts: { enabled: boolean; open: OpenShift[] };
 }
 
 /** Columna del evento: total, anticipos, saldo y los botones para cambiar el estado. */
-export function EventPanel({ id, status, total, paid, cancelReason, payments }: Props) {
+export function EventPanel({ id, status, total, paid, cancelReason, payments, shifts }: Props) {
   const router = useRouter();
   const balance = eventBalance({ total, paid });
   const [busy, setBusy] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [paying, setPaying] = useState(false);
   const [voiding, setVoiding] = useState<PanelPayment | null>(null);
+  const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  // Recién registrado: se abre su comprobante en cuanto llega en la lista
+  const [justPaid, setJustPaid] = useState<number | null>(null);
+  const shownReceipt = receipt ?? (justPaid ? (payments.find((x) => x.id === justPaid)?.receipt ?? null) : null);
 
   const move = async (to: string, label: string) => {
     setBusy(to);
@@ -124,7 +141,7 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments }: 
                 <li key={p.id} className={cn("px-4 sm:px-5 py-3 flex items-start gap-3", voided && "opacity-60")}>
                   <div className="flex-1 min-w-0">
                     <p className={cn("font-medium tabular", voided && "line-through")}>
-                      {formatMoney(p.amount)} <span className="text-muted-foreground font-normal">· {EVENT_PAYMENT_METHOD_LABEL[p.method] ?? p.method}</span>
+                      {formatMoney(p.amount)} <span className="text-muted-foreground font-normal">· {EVENT_PAYMENT_METHOD_LABEL[p.method] ?? p.method}{p.receipt.number ? ` · #${p.receipt.number}` : ""}</span>
                     </p>
                     <p className="text-xs text-muted-foreground truncate">
                       {p.receivedAt} · {p.receivedBy}
@@ -132,6 +149,15 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments }: 
                     </p>
                     {voided && <p className="text-xs text-red-300 truncate">Anulado: {p.voidReason}</p>}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setReceipt(p.receipt)}
+                    aria-label="Comprobante de pago"
+                    title="Comprobante"
+                    className="size-9 grid place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
+                  >
+                    <ReceiptText className="size-4" />
+                  </button>
                   {!voided && (
                     <button
                       type="button"
@@ -149,7 +175,14 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments }: 
         )}
       </section>
 
-      <PaymentDialog open={paying} onClose={() => setPaying(false)} id={id} balance={balance} />
+      <PaymentDialog open={paying} onClose={() => setPaying(false)} id={id} balance={balance} shifts={shifts} onPaid={setJustPaid} />
+      <ReceiptDialog
+        data={shownReceipt}
+        onClose={() => {
+          setReceipt(null);
+          setJustPaid(null);
+        }}
+      />
       <ReasonDialog
         open={cancelling}
         onClose={() => setCancelling(false)}
@@ -163,17 +196,42 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments }: 
         open={!!voiding}
         onClose={() => setVoiding(null)}
         title="Anular anticipo"
-        description={voiding ? `${formatMoney(voiding.amount)} · ${EVENT_PAYMENT_METHOD_LABEL[voiding.method] ?? voiding.method}. Úsalo si se registró mal o se devolvió.` : ""}
+        description={
+          voiding
+            ? `${formatMoney(voiding.amount)} · ${EVENT_PAYMENT_METHOD_LABEL[voiding.method] ?? voiding.method}. ` +
+              (voiding.refundFromOpenShift
+                ? "El turno donde entró ya cerró: se anota como devolución (salida) en la caja abierta."
+                : voiding.method === "CASH" && shifts.enabled
+                  ? "También se quita la entrada de la caja del turno."
+                  : "Úsalo si se registró mal o se devolvió.")
+            : ""
+        }
         confirm="Anular"
-        run={(reason) => voidEventPayment(voiding!.id, reason)}
+        shiftChoice={voiding?.refundFromOpenShift && shifts.open.length > 1 ? shifts.open : undefined}
+        run={(reason, shiftId) => voidEventPayment(voiding!.id, reason, shiftId)}
         done="Anticipo anulado"
       />
     </div>
   );
 }
 
-function PaymentDialog({ open, onClose, id, balance }: { open: boolean; onClose: () => void; id: number; balance: number }) {
+function PaymentDialog({
+  open,
+  onClose,
+  id,
+  balance,
+  shifts,
+  onPaid,
+}: {
+  open: boolean;
+  onClose: () => void;
+  id: number;
+  balance: number;
+  shifts: Props["shifts"];
+  onPaid: (paymentId: number) => void;
+}) {
   const router = useRouter();
+  const [shiftId, setShiftId] = useState<number | null>(null);
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("CASH");
   const [reference, setReference] = useState("");
@@ -182,13 +240,14 @@ function PaymentDialog({ open, onClose, id, balance }: { open: boolean; onClose:
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    const res = await callAction(() => addEventPayment(id, { amount: Number(amount || 0), method, reference }));
+    const res = await callAction(() => addEventPayment(id, { amount: Number(amount || 0), method, reference, shiftId }));
     setSaving(false);
     if (!res.success) return void toast.error(res.error ?? "No se pudo guardar");
     toast.success("confirmed" in res && res.confirmed ? "Anticipo registrado · evento confirmado" : "Anticipo registrado");
     setAmount("");
     setReference("");
     onClose();
+    if ("paymentId" in res && res.paymentId) onPaid(res.paymentId);
     router.refresh();
   };
 
@@ -235,6 +294,30 @@ function PaymentDialog({ open, onClose, id, balance }: { open: boolean; onClose:
               </button>
             ))}
           </div>
+          {method === "CASH" && shifts.enabled && shifts.open.length === 0 && (
+            <p className="rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2.5 text-sm">
+              No hay turno de caja abierto. El efectivo entra a la caja del turno: ábrelo en el punto de venta, o registra el anticipo como
+              transferencia o tarjeta.
+            </p>
+          )}
+          {method === "CASH" && shifts.enabled && shifts.open.length === 1 && (
+            <p className="text-sm text-muted-foreground">Entra a la caja del turno abierto: {shifts.open[0].name}.</p>
+          )}
+          {method === "CASH" && shifts.enabled && shifts.open.length > 1 && (
+            <select
+              aria-label="Caja"
+              value={shiftId ?? ""}
+              onChange={(e) => setShiftId(e.target.value ? Number(e.target.value) : null)}
+              className="w-full h-11 rounded-xl border border-input bg-card px-3"
+            >
+              <option value="">¿A qué caja entra el efectivo?</option>
+              {shifts.open.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          )}
           {method !== "CASH" && (
             <Input
               aria-label="Referencia"
@@ -244,7 +327,11 @@ function PaymentDialog({ open, onClose, id, balance }: { open: boolean; onClose:
               className="h-11 rounded-xl"
             />
           )}
-          <Button type="submit" disabled={saving} className="w-full h-12 rounded-xl">
+          <Button
+            type="submit"
+            disabled={saving || (method === "CASH" && shifts.enabled && shifts.open.length === 0)}
+            className="w-full h-12 rounded-xl"
+          >
             {saving && <Loader2 className="animate-spin" />} Registrar
           </Button>
         </form>
@@ -261,22 +348,26 @@ function ReasonDialog({
   confirm,
   run,
   done,
+  shiftChoice,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   description: string;
   confirm: string;
-  run: (reason: string) => Promise<{ success: boolean; error?: string }>;
+  run: (reason: string, shiftId: number | null) => Promise<{ success: boolean; error?: string }>;
   done: string;
+  /** Si hay que elegir de qué caja sale el efectivo. */
+  shiftChoice?: OpenShift[];
 }) {
   const router = useRouter();
   const [reason, setReason] = useState("");
+  const [shiftId, setShiftId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    const res = await callAction(() => run(reason));
+    const res = await callAction(() => run(reason, shiftId));
     setSaving(false);
     if (!res.success) return void toast.error(res.error ?? "No se pudo guardar");
     toast.success(done);
@@ -293,6 +384,21 @@ function ReasonDialog({
         </DialogHeader>
         <form onSubmit={submit} className="space-y-4">
           <Input autoFocus aria-label="Motivo" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Motivo" className="h-12 rounded-xl" />
+          {shiftChoice && (
+            <select
+              aria-label="Caja"
+              value={shiftId ?? ""}
+              onChange={(e) => setShiftId(e.target.value ? Number(e.target.value) : null)}
+              className="w-full h-11 rounded-xl border border-input bg-card px-3"
+            >
+              <option value="">¿De qué caja sale la devolución?</option>
+              {shiftChoice.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          )}
           <Button type="submit" variant="destructive" disabled={saving} className="w-full h-12 rounded-xl">
             {saving && <Loader2 className="animate-spin" />} {confirm}
           </Button>

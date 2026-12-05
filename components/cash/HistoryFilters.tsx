@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
-import { MOVEMENT_TYPES } from "@/lib/cash";
+import { ALL_MOVEMENT_TYPES } from "@/lib/cash";
 
 interface Props {
   registers: { id: number; name: string; active: boolean }[];
@@ -51,7 +51,7 @@ export function HistoryFilters({ registers, people, withType }: Props) {
       {withType && (
         <select aria-label="Tipo" value={params.get("tipo") ?? ""} onChange={(e) => set("tipo", e.target.value)} className={selectClass}>
           <option value="">Todos los tipos</option>
-          {MOVEMENT_TYPES.map((t) => (
+          {ALL_MOVEMENT_TYPES.map((t) => (
             <option key={t.value} value={t.value}>
               {t.label}
             </option>

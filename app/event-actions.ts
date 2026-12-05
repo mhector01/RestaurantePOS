@@ -8,6 +8,7 @@ import { rootPrisma } from "@/lib/prisma-base";
 import { requireAdmin } from "@/lib/session";
 import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
 import { OpError, runOp, type Tx } from "@/lib/ops/db";
+import { lockOpenShift } from "@/lib/cash-movements";
 import {
   EVENT_PAYMENT_METHOD_LABEL,
   EVENT_STATUS_LABEL,
@@ -26,6 +27,9 @@ const money = (v: unknown) => round2(Number(v));
 function refresh(id?: number) {
   revalidatePath("/admin/eventos");
   if (id) revalidatePath(`/admin/eventos/${id}`);
+  // Los anticipos en efectivo cambian la caja del turno (punto de venta y Reportes → Caja)
+  revalidatePath("/admin/reportes", "layout");
+  revalidatePath("/", "layout");
 }
 
 async function guard<T extends Result>(fn: () => Promise<T>): Promise<T | Result> {
@@ -213,38 +217,89 @@ export async function setEventStatus(id: number, status: string, reason = ""): P
 // Anticipos
 // ---------------------------------------------------------------------------
 
+/**
+ * Turno de caja para un anticipo. Con turnos encendidos el efectivo entra a una caja abierta:
+ * la elegida, o la única abierta. Transferencia y tarjeta quedan en el turno solo como referencia
+ * (si hay una sola caja abierta o se eligió una).
+ */
+async function pickShift(tx: Tx, method: string, wanted: number | null | undefined, purpose: "in" | "out") {
+  const open = await tx.cashShift.findMany({ where: { status: "OPEN" }, select: { id: true } });
+  const cash = method === "CASH";
+  let shiftId: number | null = null;
+  if (wanted && open.some((s) => s.id === wanted)) shiftId = wanted;
+  else if (open.length === 1) shiftId = open[0].id;
+  else if (cash && open.length === 0) {
+    throw new OpError(
+      purpose === "in"
+        ? "No hay turno de caja abierto: abre uno en el punto de venta para recibir el efectivo"
+        : "El turno donde entró el efectivo ya cerró y no hay otro abierto: abre un turno para devolverlo"
+    );
+  } else if (cash) throw new OpError(purpose === "in" ? "Elige en qué caja entra el efectivo" : "Elige de qué caja sale la devolución");
+  // Que no se cierre mientras tanto
+  if (shiftId && !(await lockOpenShift(tx, shiftId))) {
+    if (cash) throw new OpError("Ese turno de caja se acaba de cerrar: vuelve a intentarlo");
+    shiftId = null;
+  }
+  return shiftId;
+}
+
+/** Siguiente número de comprobante de pago del restaurante (con candado para que dos no choquen). */
+async function nextReceiptNumber(tx: Tx) {
+  const rid = await currentRestaurantId();
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${rid}, 7101)`;
+  const last = await tx.eventPayment.aggregate({ _max: { number: true } });
+  return (last._max.number ?? 0) + 1;
+}
+
+const depositReason = (e: { number: number; customerName: string }, receipt: number) =>
+  clean(`Cotización #${e.number} · ${e.customerName} · comprobante #${receipt}`, 200);
+
 export async function addEventPayment(
   eventId: number,
-  input: { amount: number; method: string; reference: string }
-): Promise<Result & { confirmed?: boolean }> {
+  input: { amount: number; method: string; reference: string; shiftId?: number | null }
+): Promise<Result & { confirmed?: boolean; paymentId?: number }> {
   const me = await requireAdmin();
   return guard(async () => {
     await requireEvents();
     const amount = money(input.amount);
     if (!(amount > 0)) throw new OpError("Escribe el monto del anticipo");
     if (!EVENT_PAYMENT_METHOD_LABEL[input.method]) throw new OpError("Elige cómo pagó");
+    const shifts = (await getRestaurant())?.shiftsEnabled === true;
     let confirmed = false;
-    await runOp(async (tx) => {
+    const payment = await runOp(async (tx) => {
       const e = await lockEvent(tx, eventId);
       if (e.status === "CANCELLED") throw new OpError("El evento está cancelado");
       if (amount > eventBalance(e) + 0.001) throw new OpError(`Pasa del saldo pendiente`);
-      await tx.eventPayment.create({
-        data: { eventId, amount, method: input.method, reference: clean(input.reference, 60), receivedBy: me.name },
+      const shiftId = shifts ? await pickShift(tx, input.method, input.shiftId, "in") : null;
+      const number = await nextReceiptNumber(tx);
+      const p = await tx.eventPayment.create({
+        data: { eventId, number, shiftId, amount, method: input.method, reference: clean(input.reference, 60), receivedBy: me.name },
       });
+      // El efectivo entra a la caja del turno: cuenta en el esperado del cierre, aparte de las ventas
+      if (shiftId && input.method === "CASH") {
+        await tx.cashMovement.create({
+          data: { shiftId, type: "EVENT_DEPOSIT", amount, reason: depositReason(e, number), userName: me.name, eventPaymentId: p.id },
+        });
+      }
       await recomputePaid(tx, eventId);
       // Con el primer anticipo la cotización queda confirmada
       if (e.status === "QUOTE") {
         await tx.event.update({ where: { id: eventId }, data: { status: "CONFIRMED" } });
         confirmed = true;
       }
+      return p;
     });
     refresh(eventId);
-    return { success: true, confirmed };
+    return { success: true, confirmed, paymentId: payment.id };
   });
 }
 
-export async function voidEventPayment(paymentId: number, reason: string): Promise<Result> {
-  await requireAdmin();
+/**
+ * Anula un anticipo. Si fue en efectivo y su turno sigue abierto, se anula también la entrada a la caja;
+ * si ese turno ya cerró (el efectivo ya se contó), se anota la devolución como salida del turno abierto.
+ */
+export async function voidEventPayment(paymentId: number, reason: string, shiftId?: number | null): Promise<Result> {
+  const me = await requireAdmin();
   return guard(async () => {
     await requireEvents();
     const why = clean(reason, 200);
@@ -252,9 +307,27 @@ export async function voidEventPayment(paymentId: number, reason: string): Promi
     const p = await prisma.eventPayment.findUnique({ where: { id: paymentId } });
     if (!p) throw new OpError("El anticipo no existe");
     await runOp(async (tx) => {
-      await lockEvent(tx, p.eventId);
+      const e = await lockEvent(tx, p.eventId);
       const fresh = await tx.eventPayment.findUniqueOrThrow({ where: { id: paymentId } });
       if (fresh.status !== "ACTIVE") throw new OpError("Ese anticipo ya estaba anulado");
+      const deposit = await tx.cashMovement.findFirst({ where: { eventPaymentId: paymentId, type: "EVENT_DEPOSIT", status: "ACTIVE" } });
+      if (deposit) {
+        if (await lockOpenShift(tx, deposit.shiftId)) {
+          await tx.cashMovement.update({ where: { id: deposit.id }, data: { status: "VOID", voidReason: `Anticipo anulado: ${why}` } });
+        } else {
+          const out = await pickShift(tx, "CASH", shiftId, "out");
+          await tx.cashMovement.create({
+            data: {
+              shiftId: out!,
+              type: "EVENT_REFUND",
+              amount: fresh.amount,
+              reason: clean(`Devolución · ${depositReason(e, fresh.number ?? 0)} · ${why}`, 200),
+              userName: me.name,
+              eventPaymentId: paymentId,
+            },
+          });
+        }
+      }
       await tx.eventPayment.update({ where: { id: paymentId }, data: { status: "VOID", voidReason: why } });
       await recomputePaid(tx, p.eventId);
     });

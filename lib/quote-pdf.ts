@@ -211,3 +211,112 @@ export function whatsappNumber(phone: string) {
   if (digits.length >= 10 && digits.length <= 15) return digits;
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// Comprobante de pago de un anticipo (no es factura)
+// ---------------------------------------------------------------------------
+
+export interface ReceiptData {
+  business: QuoteData["business"];
+  number: number | null; // comprobante
+  received: string; // "5 de diciembre de 2026, 1:25 p. m."
+  eventNumber: number;
+  eventLabel: string; // "Encargo · Pedido navideño"
+  eventWhen: string;
+  customerName: string;
+  customerPhone: string;
+  amount: number;
+  method: string; // "Transferencia"
+  reference: string;
+  receivedBy: string;
+  total: number;
+  paidToDate: number; // con este anticipo
+  balance: number;
+  voided: string | null; // motivo si se anuló
+}
+
+export function receiptFileName(d: Pick<ReceiptData, "number" | "customerName">) {
+  return quoteFileName({ number: d.number ?? 0, customerName: d.customerName }).replace(/^Cotizacion-/, "Comprobante-");
+}
+
+export async function buildReceiptPdf(d: ReceiptData): Promise<Blob> {
+  const { jsPDF } = await import("jspdf");
+  const doc = new jsPDF({ unit: "pt", format: "letter" });
+  const W = doc.internal.pageSize.getWidth();
+  const right = W - M;
+  let y = M;
+  const text = (s: string, x: number, yy: number, o: { size?: number; bold?: boolean; color?: [number, number, number]; align?: "left" | "right" | "center" } = {}) => {
+    doc.setFont("helvetica", o.bold ? "bold" : "normal");
+    doc.setFontSize(o.size ?? 10);
+    doc.setTextColor(...(o.color ?? INK));
+    doc.text(s, x, yy, { align: o.align ?? "left" });
+  };
+
+  let textX = M;
+  const logo = d.business.logo ? await logoPng(d.business.logo) : null;
+  if (logo) {
+    const s = Math.min(64 / logo.w, 64 / logo.h);
+    doc.addImage(logo.data, "PNG", M, y, logo.w * s, logo.h * s);
+    textX = M + logo.w * s + 14;
+  }
+  text(d.business.name, textX, y + 14, { size: 15, bold: true });
+  const info = [d.business.address, [d.business.taxId && `RTN ${d.business.taxId}`, d.business.phone && `Tel. ${d.business.phone}`].filter(Boolean).join("   ")].filter(Boolean);
+  let iy = y + 30;
+  for (const line of info) {
+    doc.setFontSize(9);
+    for (const l of doc.splitTextToSize(line, right - 190 - textX) as string[]) {
+      text(l, textX, iy, { size: 9, color: MUTED });
+      iy += 12;
+    }
+  }
+  text("COMPROBANTE DE PAGO", right, y + 14, { size: 14, bold: true, align: "right" });
+  if (d.number) text(`No. ${d.number}`, right, y + 30, { size: 10, color: MUTED, align: "right" });
+  text(d.received, right, y + 43, { size: 10, color: MUTED, align: "right" });
+  y = Math.max(y + (logo ? 64 : 44), iy) + 14;
+  doc.setDrawColor(...LINE);
+  doc.setLineWidth(0.8);
+  doc.line(M, y, right, y);
+  y += 26;
+
+  if (d.voided) {
+    text(`ANULADO: ${d.voided}`, M, y, { size: 12, bold: true, color: [190, 40, 40] });
+    y += 24;
+  }
+
+  text("Recibimos de", M, y, { size: 9, color: MUTED });
+  text(d.customerName + (d.customerPhone ? `   ·   Tel. ${d.customerPhone}` : ""), M, y + 15, { size: 12, bold: true });
+  y += 38;
+  text("La cantidad de", M, y, { size: 9, color: MUTED });
+  text(formatMoney(d.amount), M, y + 22, { size: 22, bold: true });
+  text(`${d.method}${d.reference ? ` · Ref. ${d.reference}` : ""}`, M, y + 40, { size: 10, color: MUTED });
+  y += 64;
+  text("En concepto de", M, y, { size: 9, color: MUTED });
+  doc.setFontSize(11);
+  const concept = doc.splitTextToSize(`Anticipo de la cotización No. ${d.eventNumber}: ${d.eventLabel}, ${d.eventWhen}`.replace(/\.?$/, "."), right - M) as string[];
+  concept.forEach((l, i) => text(l, M, y + 15 + i * 14, { size: 11 }));
+  y += 15 + concept.length * 14 + 18;
+
+  // Estado de cuenta del evento
+  doc.setFillColor(...FILL);
+  doc.rect(M, y, right - M, 70, "F");
+  const cols = [
+    ["Total del evento", formatMoney(d.total)],
+    ["Pagado a la fecha", formatMoney(d.paidToDate)],
+    ["Saldo pendiente", formatMoney(d.balance)],
+  ];
+  const cw = (right - M) / 3;
+  cols.forEach(([label, value], i) => {
+    text(label, M + 14 + i * cw, y + 26, { size: 9, color: MUTED });
+    text(value, M + 14 + i * cw, y + 48, { size: 14, bold: true });
+  });
+  y += 100;
+
+  text(`Recibió: ${d.receivedBy}`, M, y, { size: 10 });
+  doc.setDrawColor(...MUTED);
+  doc.line(right - 200, y + 40, right, y + 40);
+  text("Firma", right - 100, y + 54, { size: 9, color: MUTED, align: "center" });
+  y += 90;
+  text("Este documento no es una factura. La factura se emite por el total del evento al cobrarlo.", M, y, { size: 9, color: MUTED });
+
+  return doc.output("blob");
+}

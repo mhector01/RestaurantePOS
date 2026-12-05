@@ -8,6 +8,7 @@ import { cashFilter, movementHistory, shiftHistory, type CashFilter } from "@/li
 import { shiftSummary } from "@/lib/shift-summary";
 import { PAYMENT_LABEL } from "@/lib/config";
 import { paymentSplit } from "@/lib/payments";
+import { EVENT_PAYMENT_METHOD_LABEL } from "@/lib/events";
 
 // Contenido de las descargas de reportes (Excel o CSV). Cada reporte es una o varias hojas.
 
@@ -555,6 +556,8 @@ export async function shiftExport(id: number) {
           ["+ Ventas en efectivo", s.sales.cash],
           ["+ Propinas en efectivo", s.tips.cash],
           ["+ Entradas", s.moved.DEPOSIT],
+          ...(s.moved.EVENT_DEPOSIT ? ([["+ Anticipos de eventos (no son venta)", s.moved.EVENT_DEPOSIT]] as Cell[][]) : []),
+          ...(s.moved.EVENT_REFUND ? ([["− Devoluciones de anticipos", -s.moved.EVENT_REFUND]] as Cell[][]) : []),
           ["− Retiros", -s.moved.WITHDRAWAL],
           ["− Gastos", -s.moved.EXPENSE],
           ["− Propinas entregadas", -s.moved.TIP_PAYOUT],
@@ -588,6 +591,23 @@ export async function shiftExport(id: number) {
         ],
         total: ["Total propinas", s.tips.total],
       },
+      ...(s.eventDeposits.items.length
+        ? [
+            {
+              title: "Anticipos de eventos",
+              columns: [{ header: "Comprobante" }, { header: "Cotización" }, { header: "Cliente" }, { header: "Forma de pago" }, { header: "Monto", type: "money" }],
+              rows: s.eventDeposits.items.map((d) => [
+                d.number ? `#${d.number}` : "",
+                `#${d.eventNumber}`,
+                d.customer,
+                (EVENT_PAYMENT_METHOD_LABEL[d.method] ?? d.method) + (d.status === "VOID" ? " (ANULADO)" : ""),
+                d.status === "VOID" ? 0 : d.amount,
+              ]),
+              total: ["Total", "", "", "", s.eventDeposits.cash + s.eventDeposits.other],
+              note: "Dinero recibido a cuenta de eventos y encargos: no es venta (se factura al cobrar el evento). Solo el efectivo entra al arqueo.",
+            } satisfies Section,
+          ]
+        : []),
       ...(s.byWaiter.length
         ? [
             {

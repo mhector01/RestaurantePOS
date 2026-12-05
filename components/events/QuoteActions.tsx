@@ -3,19 +3,9 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { FileDown, Loader2, Send } from "lucide-react";
-import { buildQuotePdf, quoteFileName, whatsappNumber, type QuoteData } from "@/lib/quote-pdf";
+import { buildQuotePdf, quoteFileName, type QuoteData } from "@/lib/quote-pdf";
+import { downloadBlob, shareWithCustomer } from "@/lib/share-file";
 import { Button } from "@/components/ui/button";
-
-function download(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
 
 /** Descargar la cotización en PDF o mandarla al cliente (en el celular se comparte el PDF directo a WhatsApp). */
 export function QuoteActions({ data }: { data: QuoteData }) {
@@ -36,7 +26,7 @@ export function QuoteActions({ data }: { data: QuoteData }) {
     setBusy("pdf");
     const blob = await make();
     setBusy(null);
-    if (blob) download(blob, name);
+    if (blob) downloadBlob(blob, name);
   };
 
   const onSend = async () => {
@@ -44,22 +34,13 @@ export function QuoteActions({ data }: { data: QuoteData }) {
     const blob = await make();
     setBusy(null);
     if (!blob) return;
-    const file = new File([blob], name, { type: "application/pdf" });
-    // Celular: el menú de compartir del teléfono (WhatsApp, correo…) con el PDF adjunto
-    if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: `Cotización No. ${data.number}` });
-      } catch (e) {
-        if ((e as Error).name !== "AbortError") toast.error("No se pudo compartir");
-      }
-      return;
-    }
-    // Computadora: se descarga y se abre el chat del cliente en WhatsApp para adjuntarlo
-    download(blob, name);
-    const number = whatsappNumber(data.customerPhone);
-    const text = `Hola ${data.customerName.split(" ")[0]}, le compartimos la cotización No. ${data.number} de ${data.business.name}.`;
-    window.open(`https://wa.me/${number ?? ""}?text=${encodeURIComponent(text)}`, "_blank", "noopener");
-    toast.info("Se descargó el PDF: adjúntalo en el chat de WhatsApp");
+    const res = await shareWithCustomer(blob, name, {
+      title: `Cotización No. ${data.number}`,
+      phone: data.customerPhone,
+      text: `Hola ${data.customerName.split(" ")[0]}, le compartimos la cotización No. ${data.number} de ${data.business.name}.`,
+    });
+    if (res === "downloaded") toast.info("Se descargó el PDF: adjúntalo en el chat de WhatsApp");
+    if (res === "error") toast.error("No se pudo compartir");
   };
 
   return (

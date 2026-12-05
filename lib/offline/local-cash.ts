@@ -6,7 +6,7 @@
 // - El cierre es siempre ciego: el aparato no sabe todo lo que se cobró en la caja (otros aparatos, en
 //   línea). El servidor calcula el esperado y la diferencia al recibirlo.
 // - Anular un movimiento necesita conexión.
-import { MOVEMENT_LABEL, canHandleCash, movementSign } from "../cash";
+import { canHandleCash, isManualMovement, movementSign } from "../cash";
 import { EXPENSE_CATEGORY_LABEL } from "../expenses";
 import type { SnapshotResponse } from "./device";
 import { clone, makeOp, type LocalState, type OpCtx, type Outcome } from "./local-ops";
@@ -112,7 +112,7 @@ export function addMovementLocal(
   const shift = r.cash.shift;
   if (!shift) return { error: "Esta caja no tiene turno abierto" };
   if (!canHandleCash(input.by)) return { error: "Solo un cajero o encargado puede anotar movimientos de caja" };
-  if (!MOVEMENT_LABEL[input.type]) return { error: "Elige el tipo de movimiento" };
+  if (!isManualMovement(input.type)) return { error: "Elige el tipo de movimiento" };
   const amount = money(input.amount);
   if (!(amount > 0 && amount <= 10_000_000)) return { error: "Escribe el monto" };
   const reason = clean(input.reason, 200);

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { ArrowDownLeft, ArrowUpRight, ChevronLeft, Loader2, Undo2 } from "lucide-react";
-import { MOVEMENT_LABEL, MOVEMENT_TYPES, movementSign, type CashMovementType } from "@/lib/cash";
+import { MOVEMENT_LABEL, MOVEMENT_TYPES, isManualMovement, movementSign, type CashMovementType } from "@/lib/cash";
 import type { CashMovementRow } from "@/lib/cash-server";
 import { callAction } from "@/lib/client-action";
 import { BUSINESS, formatMoney } from "@/lib/config";
@@ -222,7 +222,7 @@ export function CashMovements({ movements, withdrawalLimit, canHandle, isManager
                     {out ? "−" : "+"}
                     {formatMoney(m.amount)}
                   </span>
-                  {canHandle && !voided && (
+                  {canHandle && !voided && isManualMovement(m.type) && (
                     <button
                       type="button"
                       onClick={() => setVoiding(m)}
