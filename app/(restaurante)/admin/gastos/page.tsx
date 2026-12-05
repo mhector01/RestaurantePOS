@@ -69,7 +69,7 @@ export default async function GastosPage({ searchParams }: { searchParams: Promi
         <PageHeader title="Gastos" description={`Alquiler, servicios, sueldos, mantenimiento… · ${period.label}`}>
           <Button asChild variant="outline" className="h-11 rounded-xl">
             <a href={`/admin/reportes/csv?tipo=gastos&${period.query}`}>
-              <Download /> Descargar
+              <Download /> Excel
             </a>
           </Button>
           <ExpenseDialog suppliers={suppliers} today={isoDay(new Date())} />

@@ -1,22 +1,33 @@
+import Link from "next/link";
+import { Download } from "lucide-react";
 import { formatMoney } from "@/lib/config";
+import { EXPENSE_CATEGORY_LABEL } from "@/lib/expenses";
 import { delta, resolvePeriod } from "@/lib/period";
-import { discountSummary, salesSummary, tipSummary } from "@/lib/reports";
+import { cashFlow, discountSummary, salesSummary, tipSummary } from "@/lib/reports";
 import { DISCOUNT_KIND_LABEL, formatDni, type DiscountKind } from "@/lib/discounts";
 import { Panel, ReportHeader, StatTile } from "@/components/reports/Blocks";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { BarList, ColumnChart, SegmentedBar } from "@/components/reports/Charts";
 
 export const dynamic = "force-dynamic";
 
 export default async function VentasReportPage({ searchParams }: { searchParams: Promise<{ p?: string; desde?: string; hasta?: string }> }) {
   const period = resolvePeriod(await searchParams);
-  const [s, disc, tips] = await Promise.all([salesSummary(period), discountSummary(period), tipSummary(period)]);
+  const [s, disc, tips, flow] = await Promise.all([salesSummary(period), discountSummary(period), tipSummary(period), cashFlow(period)]);
   const evoTitle = period.bucket === "hour" ? "Ventas por hora" : period.bucket === "day" ? "Ventas por día" : "Ventas por mes";
   const bestHour = s.hours.reduce((b, h) => (h.value > (b?.value ?? 0) ? h : b), s.hours[0]);
   const bestDay = s.weekdays.reduce((b, d) => (d.value > b.value ? d : b), s.weekdays[0]);
 
   return (
     <>
-      <ReportHeader title="Ventas" period={period} csvHref={`/admin/reportes/csv?tipo=ventas&${period.query}`} />
+      <ReportHeader title="Ventas" period={period} csvHref={`/admin/reportes/csv?tipo=ventas&${period.query}`}>
+        <Button asChild className="h-11 rounded-xl">
+          <a href={`/admin/reportes/csv?tipo=completo&${period.query}`} title="Un solo Excel con resumen, ventas, productos, ganancias y gastos">
+            <Download /> Reporte completo
+          </a>
+        </Button>
+      </ReportHeader>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-4">
         <StatTile hero label="Ventas" value={formatMoney(s.total)} delta={delta(s.total, s.prevTotal)} vs={period.prevLabel} />
@@ -28,6 +39,54 @@ export default async function VentasReportPage({ searchParams }: { searchParams:
       <div className="grid gap-4">
         <Panel title={evoTitle} description="Lo cobrado (con ISV). Pasa el cursor sobre una columna para ver el detalle.">
           <ColumnChart data={s.series} />
+        </Panel>
+
+        <Panel
+          title="Ingresos y egresos"
+          description="El dinero que entró por ventas contra el que salió en gastos y compras de inventario (con ISV)."
+        >
+          <div className="grid lg:grid-cols-2 gap-6">
+            <dl className="text-sm divide-y rounded-xl border">
+              {[
+                { label: "Ventas cobradas", value: flow.income },
+                { label: `− Gastos (${flow.expenseCount})`, value: -flow.expenses },
+                { label: `− Compras de inventario (${flow.purchaseCount})`, value: -flow.purchases },
+              ].map((r) => (
+                <div key={r.label} className="px-3 py-2.5 flex justify-between gap-3">
+                  <dt className="text-muted-foreground">{r.label}</dt>
+                  <dd className={cn("tabular font-medium", r.value < 0 && "text-red-300")}>{formatMoney(r.value)}</dd>
+                </div>
+              ))}
+              <div className="px-3 py-3 flex justify-between gap-3 bg-muted/40 font-semibold">
+                <dt>{flow.result >= 0 ? "Quedó" : "Faltó"}</dt>
+                <dd className={cn("tabular", flow.result >= 0 ? "text-success" : "text-red-300")}>{formatMoney(flow.result)}</dd>
+              </div>
+            </dl>
+            <div>
+              <p className="text-sm font-medium mb-2">Gastos por categoría</p>
+              <BarList
+                rows={flow.expensesByCategory.map((e) => ({
+                  label: EXPENSE_CATEGORY_LABEL[e.category] ?? e.category,
+                  value: e.amount,
+                  extra: `${e.count} registro${e.count === 1 ? "" : "s"}`,
+                }))}
+                color="var(--series-2)"
+                emptyText="Sin gastos registrados en este periodo"
+              />
+              <p className="text-xs text-muted-foreground mt-3">
+                {flow.unpaid > 0 && <>Incluye {formatMoney(flow.unpaid)} en gastos aún sin pagar. </>}
+                La utilidad, sin ISV y con el costo de las recetas, está en{" "}
+                <Link href={`/admin/reportes/ganancias?${period.query}`} className="underline hover:text-foreground">
+                  Ganancias
+                </Link>
+                . Para registrar gastos, ve a{" "}
+                <Link href="/admin/gastos" className="underline hover:text-foreground">
+                  Gastos
+                </Link>
+                .
+              </p>
+            </div>
+          </div>
         </Panel>
 
         <div className="grid lg:grid-cols-2 gap-4">
