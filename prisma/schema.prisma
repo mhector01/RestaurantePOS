@@ -169,6 +169,7 @@ model ComboSlot {
   combo        Product       @relation("ComboSlots", fields: [comboId], references: [id], onDelete: Cascade)
   name         String
   quantity     Int           @default(1) // Ej. 2 piezas de pollo
+  mixed        Boolean       @default(false) // Las unidades se reparten entre opciones (ej. cubeta: 3 Salva Vida + 3 Imperial)
   position     Int           @default(0)
   options      ComboOption[]
   updatedAt    DateTime      @default(now()) @updatedAt

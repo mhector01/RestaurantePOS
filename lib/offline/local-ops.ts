@@ -3,6 +3,9 @@
 // subir después (formato de docs/api-sync.md). No toca IndexedDB ni el DOM: así se puede probar en Node
 // contra el servidor (scripts/pruebas-offline/local-ops-test.cjs).
 import type { Catalog, SnapshotResponse } from "./device";
+import { resolveSlots, selectionFromVariant, type ComboSelection } from "../combo-select";
+
+export { selectionFromVariant };
 
 export type KitchenStatus = "PENDING" | "READY" | "SERVED";
 
@@ -168,34 +171,11 @@ function openOp(ctx: OpCtx, o: LocalOrder) {
   );
 }
 
-/** "3:7,4:9" → { 3: 7, 4: 9 } (la combinación elegida de un combo). */
-export function selectionFromVariant(variant: string): Record<number, number> | undefined {
-  if (!variant) return undefined;
-  const sel: Record<number, number> = {};
-  for (const pair of variant.split(",")) {
-    const [slot, option] = pair.split(":").map(Number);
-    if (Number.isInteger(slot) && Number.isInteger(option)) sel[slot] = option;
-  }
-  return sel;
-}
-
 type CatalogProduct = Catalog["products"][number];
 
 /** Igual que resolveCombo de lib/combos.ts, con el catálogo del aparato. */
-export function resolveCombo(product: CatalogProduct, selection: Record<number, number> = {}) {
-  const parts: LocalPart[] = [];
-  let extra = 0;
-  const keys: string[] = [];
-  for (const slot of product.comboSlots) {
-    if (slot.options.length === 0) continue;
-    const chosen = slot.options.length === 1 ? slot.options[0] : slot.options.find((o) => o.id === selection[slot.id]);
-    if (!chosen) return { error: `Elige ${slot.name.toLowerCase()}` } as const;
-    parts.push({ productId: chosen.productId, quantity: slot.quantity, slotName: slot.name });
-    extra += chosen.extraPrice;
-    keys.push(`${slot.id}:${chosen.id}`);
-  }
-  if (parts.length === 0) return { error: "Este combo aún no tiene productos configurados" } as const;
-  return { parts, extra, variant: keys.join(",") } as const;
+export function resolveCombo(product: CatalogProduct, selection: ComboSelection = {}) {
+  return resolveSlots(product.comboSlots, selection);
 }
 
 function goesToKitchen(catalog: Catalog, productId: number) {
@@ -255,7 +235,7 @@ export type Outcome<R extends object = object> = { error: string } | ({ state: L
 export function addItem(
   state: LocalState,
   ctx: OpCtx,
-  input: { tableId: number; productId: number; orderId?: number; selection?: Record<number, number> }
+  input: { tableId: number; productId: number; orderId?: number; selection?: ComboSelection }
 ): Outcome<{ orderId: number }> {
   const product = ctx.catalog.products.find((p) => p.id === input.productId);
   if (!product) return { error: "Producto no encontrado" };

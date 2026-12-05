@@ -25,7 +25,7 @@ interface Product {
   image: string | null;
   stock: StockInfo;
   /** Partes del combo; null si es un producto normal. */
-  combo: { name: string; quantity: number; options: { productId: number; extraPrice: number }[] }[] | null;
+  combo: { name: string; quantity: number; mixed: boolean; options: { productId: number; extraPrice: number }[] }[] | null;
 }
 
 export function ProductsManager({ products, categories, inventory }: { products: Product[]; categories: Category[]; inventory: InventoryOption[] }) {
