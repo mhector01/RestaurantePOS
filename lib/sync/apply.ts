@@ -17,6 +17,10 @@ import { lockTable, OpError, runOp, type OpContext, type Tx } from "@/lib/ops/db
 import * as kitchen from "@/lib/ops/kitchen";
 import * as orders from "@/lib/ops/order";
 import { charge, type DeviceLine, type InvoiceCustomer, type PayExtra } from "@/lib/ops/charge";
+import { addMovementTx, closeShiftTx, lockShiftForClose, openShiftTx } from "@/lib/ops/cash";
+import { canHandleCash, movementSign } from "@/lib/cash";
+import { registerForDevice } from "@/lib/cash-server";
+import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
 
 export const OP_TYPES = [
   "order.open",
@@ -28,6 +32,9 @@ export const OP_TYPES = [
   "kitchen.orderReady",
   "kitchen.orderServed",
   "payment.charge",
+  "shift.open",
+  "shift.movement",
+  "shift.close",
 ] as const;
 export type OpType = (typeof OP_TYPES)[number];
 
@@ -91,6 +98,45 @@ async function waiterContext(tx: Tx, waiterId: unknown): Promise<OpContext> {
   if (Number.isNaN(id)) return { waiterId: null, waiterName: null };
   const user = await tx.user.findUnique({ where: { id }, select: { id: true, name: true } });
   return user ? { waiterId: user.id, waiterName: user.name } : { waiterId: null, waiterName: null };
+}
+
+/**
+ * Turno al que se refiere el aparato: el id del servidor, o el uid de un turno que abrió sin conexión
+ * (su shift.open guardó el id; si la caja ya tenía turno, es el de ese turno).
+ */
+async function resolveShift(tx: Tx, p: IncomingOp["payload"]): Promise<number | null> {
+  if (Number.isSafeInteger(p.shiftId) && p.shiftId > 0 && p.shiftId <= 2147483647) return p.shiftId as number;
+  if (typeof p.shiftUid !== "string" || !UUID_RE.test(p.shiftUid)) return null;
+  const open = await tx.syncOperation.findFirst({
+    where: { type: "shift.open", status: { in: ["APPLIED", "CONFLICT"] }, payload: { path: ["shiftUid"], equals: p.shiftUid } },
+    orderBy: { id: "asc" },
+  });
+  const id = (open?.result as { shiftId?: number } | null)?.shiftId;
+  return Number.isSafeInteger(id) ? (id as number) : null;
+}
+
+/** Quién hizo algo de caja en el aparato. Si ya no existe, queda su nombre (sin permisos). */
+async function cashPerson(tx: Tx, id: unknown, name: unknown) {
+  const uid = int(id);
+  const user = Number.isNaN(uid) ? null : await tx.user.findUnique({ where: { id: uid }, select: { id: true, name: true, role: true, canHandleCash: true } });
+  if (user) return { id: user.id, name: user.name, cashier: canHandleCash(user), manager: user.role === "ADMIN" };
+  return { id: null, name: String(name ?? "").trim().slice(0, 60) || "Aparato", cashier: false, manager: false };
+}
+
+/** Turno de la caja de este aparato (bloqueado para que no cambie mientras se aplica la operación). */
+async function deviceShift(tx: Tx, device: Device, shiftId: number, lock: "share" | "update") {
+  const registerId = await registerForDevice(tx, device.registerId);
+  const rid = await currentRestaurantId();
+  const shift =
+    lock === "update"
+      ? await lockShiftForClose(tx, { shiftId })
+      : (
+          await tx.$queryRaw<{ id: number; status: string; registerId: number }[]>`
+            SELECT id, status, "registerId" FROM "CashShift" WHERE id = ${shiftId} AND "restaurantId" = ${rid} FOR SHARE`
+        )[0] ?? null;
+  if (!shift) throw new OpError("El turno de caja no existe en el servidor.");
+  if (shift.registerId !== registerId) throw new OpError("El turno es de otra caja.");
+  return shift;
 }
 
 async function applyOne(tx: Tx, device: Device, type: OpType, p: IncomingOp["payload"], at: Date): Promise<Applied> {
@@ -230,7 +276,7 @@ async function applyOne(tx: Tx, device: Device, type: OpType, p: IncomingOp["pay
           deviceId: device.id,
           at,
           paymentUid: p.paymentUid,
-          shiftId: Number.isSafeInteger(p.shiftId) ? p.shiftId : null,
+          shiftId: await resolveShift(tx, p),
           lines,
           invoice,
           authorizedBy: typeof p.authorizedBy === "string" ? p.authorizedBy : null,
@@ -239,6 +285,67 @@ async function applyOne(tx: Tx, device: Device, type: OpType, p: IncomingOp["pay
       });
       const result = { paymentId: res.id, amount: res.amount, invoiceNumber: res.invoice?.number ?? null, orderId: order.id };
       return res.conflicts.length ? conflict(res.conflicts.join(" "), result) : applied(result);
+    }
+
+    // --- Turnos de caja hechos sin conexión (docs/plan-turnos-caja.md, "Sin conexión")
+    case "shift.open": {
+      if (!(await getRestaurant())?.shiftsEnabled) throw new OpError("Los turnos de caja están apagados.");
+      if (typeof p.shiftUid !== "string" || !UUID_RE.test(p.shiftUid)) throw new OpError("Turno no válido.");
+      const registerId = await registerForDevice(tx, device.registerId);
+      if (!registerId) throw new OpError("El aparato no tiene una caja asignada.");
+      const rid = await currentRestaurantId();
+      const [open] = await tx.$queryRaw<{ id: number; openingCash: number }[]>`
+        SELECT id, "openingCash" FROM "CashShift" WHERE "registerId" = ${registerId} AND "restaurantId" = ${rid} AND status = 'OPEN' FOR UPDATE`;
+      // Alguien abrió la caja en línea mientras el aparato no tenía internet: todo va a ese turno
+      if (open) {
+        return conflict(
+          `La caja ya tenía un turno abierto en el servidor (fondo ${open.openingCash.toFixed(2)}). Lo hecho sin conexión quedó en ese turno; el fondo del aparato era ${num(p.openingCash).toFixed(2)}.`,
+          { shiftId: open.id, merged: true }
+        );
+      }
+      const by = await cashPerson(tx, p.userId, p.userName);
+      const shift = await openShiftTx(tx, { registerId, openingCash: num(p.openingCash), by, at });
+      return by.cashier ? applied({ shiftId: shift.id }) : conflict(`${by.name} abrió el turno sin ser cajero ni encargado.`, { shiftId: shift.id });
+    }
+
+    case "shift.movement": {
+      const shiftId = await resolveShift(tx, p);
+      if (!shiftId) throw new OpError("El turno de este movimiento no existe en el servidor.");
+      const shift = await deviceShift(tx, device, shiftId, "share");
+      const by = await cashPerson(tx, p.userId, p.userName);
+      const authorizedBy = p.authorizedById != null ? await cashPerson(tx, p.authorizedById, p.authorizedByName) : null;
+      const mv = await addMovementTx(tx, {
+        shiftId,
+        type: String(p.type ?? ""),
+        amount: num(p.amount),
+        reason: String(p.reason ?? ""),
+        category: typeof p.category === "string" ? p.category : null,
+        by,
+        authorizedBy: authorizedBy ? { id: authorizedBy.id, name: authorizedBy.name } : null,
+        at,
+      });
+      const result = { movementId: mv.id, shiftId };
+      const problems: string[] = [];
+      if (shift.status !== "OPEN") problems.push("El turno ya estaba cerrado: el movimiento quedó anotado, pero no entra en su arqueo.");
+      if (!by.cashier) problems.push(`${by.name} no es cajero ni encargado.`);
+      const limit = (await getRestaurant())?.withdrawalLimit ?? 0;
+      if (movementSign(mv.type) < 0 && mv.amount > limit && !by.manager && !authorizedBy?.manager) {
+        problems.push("Salida arriba del límite sin autorización de un encargado.");
+      }
+      return problems.length ? conflict(problems.join(" "), result) : applied(result);
+    }
+
+    case "shift.close": {
+      const shiftId = await resolveShift(tx, p);
+      if (!shiftId) throw new OpError("El turno de este cierre no existe en el servidor.");
+      const shift = await deviceShift(tx, device, shiftId, "update");
+      if (shift.status !== "OPEN") {
+        return conflict(`El turno ya se había cerrado en el servidor; este cierre (contado ${num(p.countedCash).toFixed(2)}) no se aplicó.`, { shiftId });
+      }
+      const by = await cashPerson(tx, p.userId, p.userName);
+      const r = await closeShiftTx(tx, { shiftId, countedCash: num(p.countedCash), note: String(p.note ?? ""), by, at });
+      const result = { shiftId, ...r };
+      return by.cashier ? applied(result) : conflict(`${by.name} cerró el turno sin ser cajero ni encargado.`, result);
     }
   }
 }

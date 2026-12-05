@@ -1,10 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ArrowDownLeft, ArrowUpRight, ChevronLeft, Loader2, Undo2 } from "lucide-react";
-import { addCashMovement, voidCashMovement } from "@/app/cash-actions";
 import { MOVEMENT_LABEL, MOVEMENT_TYPES, movementSign, type CashMovementType } from "@/lib/cash";
 import type { CashMovementRow } from "@/lib/cash-server";
 import { callAction } from "@/lib/client-action";
@@ -13,6 +11,7 @@ import { EXPENSE_CATEGORIES } from "@/lib/expenses";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { usePosActions } from "@/components/pos/PosActions";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("es-HN", { hour: "numeric", minute: "2-digit" });
 
@@ -44,7 +43,7 @@ function PinField({ value, onChange, label }: { value: string; onChange: (v: str
 
 /** Movimientos del turno abierto: anotar retiros, gastos, entradas y propinas entregadas; ver y anular. */
 export function CashMovements({ movements, withdrawalLimit, canHandle, isManager }: Props) {
-  const router = useRouter();
+  const { addCashMovement, voidCashMovement, refresh } = usePosActions();
   const [type, setType] = useState<CashMovementType | null>(null);
   const [voiding, setVoiding] = useState<CashMovementRow | null>(null);
   const [form, setForm] = useState({ amount: "", reason: "", category: "OTHER", pin: "" });
@@ -69,7 +68,7 @@ export function CashMovements({ movements, withdrawalLimit, canHandle, isManager
     if (!res.success) return void toast.error(res.error);
     toast.success(`${MOVEMENT_LABEL[type]} anotado`);
     reset();
-    router.refresh();
+    refresh();
   };
 
   const confirmVoid = async (e: React.FormEvent) => {
@@ -81,7 +80,7 @@ export function CashMovements({ movements, withdrawalLimit, canHandle, isManager
     if (!res.success) return void toast.error(res.error);
     toast.success("Movimiento anulado");
     reset();
-    router.refresh();
+    refresh();
   };
 
   if (type) {

@@ -921,6 +921,7 @@ model CashShift {
   closedBy     User?          @relation("ShiftClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
   closedByName String?
   closedAt     DateTime?
+  closeRecordedAt DateTime? // Cuándo llegó el cierre al servidor (un aparato sin conexión lo sube después)
   expectedCash Float? // Lo que debía haber en el cajón al cerrar
   countedCash  Float? // Lo que se contó (por total)
   difference   Float? // contado − esperado: negativo = faltante, positivo = sobrante

@@ -7,6 +7,7 @@ import { CloudOff, Loader2, RefreshCw, TriangleAlert, Wifi } from "lucide-react"
 import { hashPinHex } from "@/lib/offline/pin";
 import { DeviceGoneError, type StoredSnapshot } from "@/lib/offline/device";
 import * as L from "@/lib/offline/local-ops";
+import * as C from "@/lib/offline/local-cash";
 import { chargeLocal, type ChargeRequest, type LocalPayment } from "@/lib/offline/local-charge";
 import { commitLocal, loadLocalState, pushQueue, resetFromSnapshot, usedByBlock, type PushResult } from "@/lib/offline/queue";
 import { refreshSnapshot } from "@/lib/offline/sync";
@@ -155,6 +156,18 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
   );
 
   const actions = useMemo<PosActions>(() => {
+    // Turnos de caja: quién es cada quien según el catálogo del aparato
+    const cashPerson = (id: number | undefined | null): C.CashPerson | null => {
+      const u = id ? catalog.users.find((x) => x.id === id) : undefined;
+      return u ? { id: u.id, name: u.name, role: u.role, canHandleCash: !!u.canHandleCash } : null;
+    };
+    const cashPersonByPin = async (pin: string) => {
+      if (!/^\d{4}$/.test(pin)) return null;
+      const hash = await hashPinHex(catalog.rules.pinKey, pin);
+      return cashPerson(catalog.users.find((u) => u.pinHash === hash)?.id);
+    };
+    const cashResult = (r: { error: string } | object) => ("error" in r ? { success: false, error: r.error as string } : { success: true });
+
     const ok = <T extends object>(r: { error: string } | T) => ("error" in r ? { success: false as const, error: r.error } : null);
     const value = {
       addProductToOrder: async (tableId: number, productId: number, orderId?: number, selection?: ComboSelection) => {
@@ -232,6 +245,29 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
         }
         setWaiter(null);
       },
+      // --- Turnos de caja sin conexión (lib/offline/local-cash.ts). Anular y cambiar de caja necesitan conexión.
+      openShift: async ({ openingCash, pin }: { openingCash: number; pin?: string }) => {
+        const by = pin ? await cashPersonByPin(pin) : cashPerson(waiterRef.current?.id);
+        if (!by) return { success: false, error: pin ? "PIN incorrecto" : "Entra con tu PIN primero" };
+        return cashResult(await run((s, c) => C.openShiftLocal(s, c, { openingCash, by })));
+      },
+      addCashMovement: async (input: { type: string; amount: number; reason: string; category?: string; pin?: string }) => {
+        const by = cashPerson(waiterRef.current?.id);
+        if (!by) return { success: false, error: "Entra con tu PIN primero" };
+        const manager = input.pin ? await cashPersonByPin(input.pin) : null;
+        if (input.pin && !manager) return { success: false, error: "PIN incorrecto" };
+        return cashResult(await run((s, c) => C.addMovementLocal(s, c, { ...input, by, manager })));
+      },
+      voidCashMovement: async () => ({
+        success: false,
+        error: "Anular un movimiento necesita conexión. Si urge, anota una entrada por el mismo monto y explícalo en el motivo.",
+      }),
+      closeShift: async ({ countedCash, note, pin }: { countedCash: number; note?: string; pin?: string }) => {
+        const by = pin ? await cashPersonByPin(pin) : cashPerson(waiterRef.current?.id);
+        if (!by) return { success: false, error: pin ? "PIN incorrecto" : "Entra con tu PIN primero" };
+        return cashResult(await run((s, c) => C.closeShiftLocal(s, c, { countedCash, note, by })));
+      },
+      chooseRegister: async () => ({ success: false, error: "Cambiar de caja necesita conexión." }),
       navigate,
       refresh: () => {},
       Link: offlineLink(navigate),

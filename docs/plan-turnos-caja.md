@@ -80,9 +80,19 @@ Historial de turnos en Reportes → Turnos, con faltantes y sobrantes por cajero
   tiene), el cobro se registra sin turno y se marca para revisión en Sin conexión.
 - Antes de salir de línea, sincronizar con el turno abierto. Antes de cerrar,
   comprobar que los aparatos de la caja hayan subido sus cobros pendientes.
-- Primera versión: abrir, cerrar y registrar movimientos necesitan internet.
-  Después se agregan como operaciones de sincronización (shift.open,
-  shift.movement, shift.close).
+- Abrir, anotar movimientos y cerrar también funcionan sin conexión
+  (operaciones shift.open, shift.movement y shift.close; ver docs/api-sync.md):
+  - Un turno abierto sin conexión se nombra con un uid; los cobros y movimientos
+    hechos en él lo llevan, y el servidor lo cambia por el id al subir. Si la caja
+    ya tenía turno abierto en el servidor, todo se junta con ese turno y queda
+    para revisión.
+  - Sin conexión el cierre es siempre ciego: el aparato no ve lo que se cobró en
+    otros aparatos. El servidor calcula el esperado al recibirlo. closedAt es la
+    hora del aparato y closeRecordedAt cuándo llegó; los cobros que lleguen
+    después de closeRecordedAt quedan aparte, sin cambiar el arqueo.
+  - Sin conexión no se cobra si la caja del aparato no tiene turno abierto
+    (como en línea).
+  - Anular un movimiento y cambiar de caja necesitan conexión.
 
 ## Orden de trabajo
 

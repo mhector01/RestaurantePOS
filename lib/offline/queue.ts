@@ -2,10 +2,14 @@
 // - `orders`: las cuentas abiertas como las ve el aparato (las del snapshot más lo hecho sin conexión).
 // - `queue`: lo hecho sin conexión, en orden, para mandarlo a /api/sync/push al volver el internet.
 // Cada cambio guarda las dos cosas en una sola transacción: nunca queda una sin la otra.
-import { idbDelete, idbGetAll, idbTransaction } from "./idb";
+import { idbDelete, idbGet, idbGetAll, idbTransaction } from "./idb";
 import { errorText, pendingOperations, syncFetch, type StoredSnapshot } from "./device";
 import type { LocalPayment } from "./local-charge";
 import { stateFromSnapshot, type LocalOrder, type LocalState, type QueuedOp } from "./local-ops";
+import type { LocalCash } from "./local-cash";
+
+/** El turno de caja del aparato se guarda junto al snapshot, con la clave "cash". */
+const CASH_KEY = "cash";
 
 interface QueueRow extends QueuedOp {
   seq?: number;
@@ -15,14 +19,16 @@ interface QueueRow extends QueuedOp {
 const BATCH = 200;
 
 export async function loadLocalState(): Promise<LocalState> {
-  return { orders: await idbGetAll<LocalOrder>("orders") };
+  const [orders, cash] = await Promise.all([idbGetAll<LocalOrder>("orders"), idbGet<LocalCash | null>("snapshot", CASH_KEY)]);
+  return { orders, cash: cash ?? null };
 }
 
 /** Guarda el estado nuevo, encola sus operaciones y, si hubo cobro, el pago para reimprimirlo. */
 export async function commitLocal(state: LocalState, ops: QueuedOp[], payment?: LocalPayment) {
-  await idbTransaction(["orders", "queue", "invoices"], (s) => {
+  await idbTransaction(["orders", "queue", "invoices", "snapshot"], (s) => {
     s.orders.clear();
     for (const o of state.orders) s.orders.put(o);
+    s.snapshot.put(state.cash ?? null, CASH_KEY);
     for (const op of ops) s.queue.add(op);
     if (payment) s.invoices.put(payment);
   });
@@ -54,9 +60,10 @@ export function usedByBlock(payments: LocalPayment[]) {
 export async function resetFromSnapshot(snapshot: StoredSnapshot): Promise<boolean> {
   if ((await pendingOperations()) > 0) return false;
   const state = stateFromSnapshot(snapshot, snapshot.catalog);
-  await idbTransaction(["orders"], (s) => {
+  await idbTransaction(["orders", "snapshot"], (s) => {
     s.orders.clear();
     for (const o of state.orders) s.orders.put(o);
+    s.snapshot.put(state.cash ?? null, CASH_KEY);
   });
   return true;
 }
