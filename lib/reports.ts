@@ -254,6 +254,52 @@ export async function profitSummary(period: Period) {
 }
 
 // ---------------------------------------------------------------------------
+// INGRESOS Y EGRESOS: el dinero que entró (cobros) contra el que salió (gastos y compras), con ISV.
+// Distinto de la utilidad (profitSummary), que descuenta el ISV y usa el costo de las recetas.
+// ---------------------------------------------------------------------------
+
+export async function cashFlow(period: Period) {
+  const range = { gte: period.start, lt: period.end };
+  const prev = { gte: period.prevStart, lt: period.prevEnd };
+  const [sales, prevSales, expenses, prevExpenses, purchases, prevPurchases] = await Promise.all([
+    prisma.payment.aggregate({ where: { createdAt: range }, _sum: { amount: true } }),
+    prisma.payment.aggregate({ where: { createdAt: prev }, _sum: { amount: true } }),
+    prisma.expense.findMany({ where: { status: "ACTIVE", date: range }, select: { category: true, total: true, paid: true } }),
+    prisma.expense.aggregate({ where: { status: "ACTIVE", date: prev }, _sum: { total: true } }),
+    prisma.purchase.aggregate({ where: { status: "RECEIVED", date: range }, _sum: { total: true }, _count: true }),
+    prisma.purchase.aggregate({ where: { status: "RECEIVED", date: prev }, _sum: { total: true } }),
+  ]);
+  const byCat = new Map<string, { amount: number; count: number }>();
+  for (const e of expenses) {
+    const c = byCat.get(e.category) ?? { amount: 0, count: 0 };
+    c.amount += e.total;
+    c.count++;
+    byCat.set(e.category, c);
+  }
+  const income = round2(sales._sum.amount ?? 0);
+  const expensesTotal = round2(expenses.reduce((a, e) => a + e.total, 0));
+  const purchasesTotal = round2(purchases._sum.total ?? 0);
+  const out = round2(expensesTotal + purchasesTotal);
+  const prevIncome = round2(prevSales._sum.amount ?? 0);
+  const prevOut = round2((prevExpenses._sum.total ?? 0) + (prevPurchases._sum.total ?? 0));
+  return {
+    income,
+    expenses: expensesTotal,
+    expenseCount: expenses.length,
+    unpaid: round2(expenses.filter((e) => !e.paid).reduce((a, e) => a + e.total, 0)),
+    expensesByCategory: [...byCat.entries()]
+      .map(([category, c]) => ({ category, amount: round2(c.amount), count: c.count }))
+      .sort((a, b) => b.amount - a.amount),
+    purchases: purchasesTotal,
+    purchaseCount: purchases._count,
+    out,
+    result: round2(income - out),
+    prevOut,
+    prevResult: round2(prevIncome - prevOut),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // IMPUESTOS (SAR): débito fiscal de ventas facturadas, crédito fiscal de compras
 // ---------------------------------------------------------------------------
 

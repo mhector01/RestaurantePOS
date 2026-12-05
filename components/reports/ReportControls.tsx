@@ -71,8 +71,8 @@ export function PeriodFilter({ current, desde, hasta }: { current: string; desde
   );
 }
 
-/** Descargar en Excel (CSV) e imprimir / guardar como PDF en hoja completa. */
-export function ReportActions({ csvHref, csvLabel = "Excel (CSV)" }: { csvHref?: string; csvLabel?: string }) {
+/** Descargar en Excel (.xlsx) e imprimir / guardar como PDF en hoja completa. */
+export function ReportActions({ csvHref, csvLabel = "Excel" }: { csvHref?: string; csvLabel?: string }) {
   const print = () => {
     document.documentElement.classList.add("print-report");
     const done = () => {

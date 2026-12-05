@@ -27,7 +27,7 @@ export default async function ImpuestosReportPage({ searchParams }: { searchPara
 
   return (
     <>
-      <ReportHeader title="Impuestos (SAR)" period={period} csvHref={`/admin/reportes/csv?tipo=impuestos&${period.query}`} csvLabel="Resumen (CSV)">
+      <ReportHeader title="Impuestos (SAR)" period={period} csvHref={`/admin/reportes/csv?tipo=impuestos&${period.query}`} csvLabel="Resumen (Excel)">
         <Button asChild variant="outline" className="h-11 rounded-xl">
           <a href={`/admin/reportes/csv?tipo=libro-ventas&${period.query}`}>
             <Download /> Libro de ventas
