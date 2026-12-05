@@ -4,6 +4,8 @@ import { getBusiness } from "@/lib/tenant";
 import { shiftSummary } from "@/lib/shift-summary";
 import { ShiftReport } from "@/components/cash/ShiftReport";
 import { PrintTicketButton } from "@/components/cash/PrintTicketButton";
+import { Download } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +26,11 @@ export default async function TurnoAdminPage({ params }: { params: Promise<{ id:
             : `Abierto por ${s.openedByName} desde ${fmt(s.openedAt)}`
         }
       >
+        <Button asChild variant="outline" className="h-11 rounded-xl">
+          <a href={`/admin/reportes/csv?tipo=turno&id=${s.id}`}>
+            <Download /> Excel
+          </a>
+        </Button>
         <PrintTicketButton />
       </PageHeader>
       <ShiftReport s={s} business={(await getBusiness()).name} />
