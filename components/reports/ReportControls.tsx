@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { CalendarRange, Download, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PERIOD_PRESETS } from "@/lib/period";
@@ -12,6 +12,13 @@ import { cn } from "@/lib/utils";
 export function PeriodFilter({ current, desde, hasta }: { current: string; desde: string; hasta: string }) {
   const pathname = usePathname();
   const router = useRouter();
+  // Los demás parámetros de la página (filtros, vista) se conservan al cambiar el periodo
+  const params = useSearchParams();
+  const withPeriod = (period: Record<string, string>) => {
+    const q = new URLSearchParams(params.toString());
+    ["p", "desde", "hasta"].forEach((k) => q.delete(k));
+    return `${pathname}?${new URLSearchParams(period).toString()}${q.size ? `&${q.toString()}` : ""}`;
+  };
   const [custom, setCustom] = useState(current === "rango");
   const [from, setFrom] = useState(desde);
   const [to, setTo] = useState(hasta);
@@ -23,7 +30,7 @@ export function PeriodFilter({ current, desde, hasta }: { current: string; desde
           {PERIOD_PRESETS.map((p) => (
             <Link
               key={p.key}
-              href={`${pathname}?p=${p.key}`}
+              href={withPeriod({ p: p.key })}
               scroll={false}
               onClick={() => setCustom(false)}
               className={cn(
@@ -51,7 +58,7 @@ export function PeriodFilter({ current, desde, hasta }: { current: string; desde
           className="flex flex-wrap items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (from && to) router.push(`${pathname}?p=rango&desde=${from}&hasta=${to}`, { scroll: false });
+            if (from && to) router.push(withPeriod({ p: "rango", desde: from, hasta: to }), { scroll: false });
           }}
         >
           <label className="text-xs text-muted-foreground">

@@ -3,6 +3,8 @@ import type { Period } from "@/lib/period";
 import { cashFlow, productSales, profitSummary, salesSummary, taxSummary } from "@/lib/reports";
 import { EXPENSE_CATEGORY_LABEL, EXPENSE_METHOD_LABEL, expenseCost } from "@/lib/expenses";
 import type { Cell, Section, Sheet } from "@/lib/xlsx";
+import { MOVEMENT_LABEL, movementSign } from "@/lib/cash";
+import { cashFilter, movementHistory, shiftHistory, type CashFilter } from "@/lib/cash-history";
 
 // Contenido de las descargas de reportes (Excel o CSV). Cada reporte es una o varias hojas.
 
@@ -372,6 +374,105 @@ async function gastos(period: Period): Promise<Sheet[]> {
   ];
 }
 
+/** Los filtros elegidos, como primera tabla de la hoja (si hay alguno). */
+async function filterSection(f: CashFilter): Promise<Section[]> {
+  const rows: Cell[][] = [];
+  if (f.registerId) rows.push(["Caja", (await prisma.cashRegister.findUnique({ where: { id: f.registerId } }))?.name ?? `#${f.registerId}`]);
+  if (f.person) rows.push(["Persona", f.person]);
+  if (f.type) rows.push(["Tipo", MOVEMENT_LABEL[f.type] ?? f.type]);
+  return rows.length ? [{ title: "Filtros", columns: [{ header: "Filtro" }, { header: "Valor" }], rows }] : [];
+}
+
+async function turnos(period: Period, params: Params): Promise<Sheet[]> {
+  const f = { ...cashFilter(params), type: undefined };
+  const h = await shiftHistory(period, f);
+  const shifts = [...h.shifts].reverse();
+  return [
+    {
+      name: "Turnos",
+      sections: [
+        ...(await filterSection(f)),
+        {
+          title: "Cierres de turno",
+          columns: [
+            { header: "Turno", type: "int" },
+            { header: "Caja" },
+            { header: "Abrió" },
+            { header: "Apertura", type: "datetime" },
+            { header: "Cerró" },
+            { header: "Cierre", type: "datetime" },
+            { header: "Fondo inicial", type: "money" },
+            { header: "Esperado", type: "money" },
+            { header: "Contado", type: "money" },
+            { header: "Diferencia", type: "money" },
+            { header: "Resultado" },
+            { header: "Nota" },
+          ],
+          rows: shifts.map((s) => {
+            const d = s.difference ?? 0;
+            return [s.id, s.register.name, s.openedByName, s.openedAt, s.closedByName ?? "", s.closedAt, s.openingCash, s.expectedCash ?? 0, s.countedCash ?? 0, d, d === 0 ? "Cuadra" : d < 0 ? "Faltante" : "Sobrante", s.closeNote];
+          }),
+          total: ["", `${h.count} turnos`, "", null, "", null, "", sumOf(shifts, (s) => s.expectedCash ?? 0), sumOf(shifts, (s) => s.countedCash ?? 0), sumOf(shifts, (s) => s.difference ?? 0), "", ""],
+        },
+        {
+          title: "Por cajero (quien abrió el turno)",
+          columns: [{ header: "Cajero" }, { header: "Turnos", type: "int" }, { header: "Faltantes", type: "money" }, { header: "Sobrantes", type: "money" }, { header: "Neto", type: "money" }],
+          rows: h.byCashier.map((c) => [c.name, c.shifts, c.short, c.over, c.net]),
+          total: ["Total", h.count, h.short, h.over, Math.round((h.over - h.short) * 100) / 100],
+        },
+      ],
+    },
+  ];
+}
+
+async function movimientos(period: Period, params: Params): Promise<Sheet[]> {
+  const f = cashFilter(params);
+  const h = await movementHistory(period, f);
+  const list = [...h.movements].reverse();
+  return [
+    {
+      name: "Movimientos",
+      sections: [
+        ...(await filterSection(f)),
+        {
+          title: "Movimientos de caja",
+          columns: [
+            { header: "Fecha", type: "datetime" },
+            { header: "Caja" },
+            { header: "Turno", type: "int" },
+            { header: "Tipo" },
+            { header: "Monto", type: "money" },
+            { header: "Motivo" },
+            { header: "Hizo" },
+            { header: "Autorizó" },
+            { header: "Estado" },
+          ],
+          rows: list.map((m) => [
+            m.createdAt,
+            m.shift.register.name,
+            m.shift.id,
+            MOVEMENT_LABEL[m.type] ?? m.type,
+            m.status === "VOID" ? 0 : movementSign(m.type) * m.amount,
+            m.reason,
+            m.userName,
+            m.authorizedByName ?? "",
+            m.status === "VOID" ? `ANULADO (${m.amount.toFixed(2)})${m.voidReason ? `: ${m.voidReason}` : ""}` : "Activo",
+          ]),
+          total: [null, `${h.activeCount} movimientos`, "", "Neto", h.net, "", "", "", ""],
+          note: "Salidas en negativo y entradas en positivo. Los anulados no cuentan.",
+        },
+        {
+          title: "Por tipo",
+          columns: [{ header: "Tipo" }, { header: "Movimientos", type: "int" }, { header: "Monto", type: "money" }],
+          rows: h.byType.map((t) => [t.label, t.count, t.amount]),
+        },
+      ],
+    },
+  ];
+}
+
+type Params = Record<string, string | undefined>;
+
 const REPORTS = {
   ventas: { title: "Ventas", sheets: ventas },
   productos: { title: "Productos", sheets: productos },
@@ -380,11 +481,13 @@ const REPORTS = {
   "libro-ventas": { title: "Libro de ventas", sheets: libroVentas },
   "libro-compras": { title: "Libro de compras", sheets: libroCompras },
   gastos: { title: "Gastos", sheets: gastos },
+  turnos: { title: "Turnos de caja", sheets: turnos },
+  movimientos: { title: "Movimientos de caja", sheets: movimientos },
   completo: {
     title: "Reporte completo",
     sheets: async (p: Period) => (await Promise.all([resumen, ventas, productos, ganancias, gastos].map((f) => f(p)))).flat(),
   },
-} satisfies Record<string, { title: string; sheets: (p: Period) => Promise<Sheet[]> }>;
+} satisfies Record<string, { title: string; sheets: (p: Period, params: Params) => Promise<Sheet[]> }>;
 
 export type ReportKind = keyof typeof REPORTS;
 export const isReportKind = (k: string): k is ReportKind => k in REPORTS;
