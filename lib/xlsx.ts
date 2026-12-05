@@ -4,8 +4,8 @@ import ExcelJS from "exceljs";
 // su fila de totales). Se escriben en Excel (.xlsx) con formato o, para quien lo prefiera, en CSV.
 
 export type Cell = string | number | Date | null | undefined;
-/** money: 1,234.56 · int: 1,234 · pct: fracción (0.125 → 12.5%) · date: dd/mm/aaaa · text */
-export type ColType = "text" | "money" | "int" | "pct" | "date";
+/** money: 1,234.56 · int: 1,234 · pct: fracción (0.125 → 12.5%) · date: dd/mm/aaaa · datetime: con la hora · text */
+export type ColType = "text" | "money" | "int" | "pct" | "date" | "datetime";
 
 export interface Column {
   header: string;
@@ -37,6 +37,7 @@ const FORMAT: Record<ColType, string | undefined> = {
   int: "#,##0",
   pct: "0.0%",
   date: "dd/mm/yyyy",
+  datetime: "dd/mm/yyyy hh:mm",
 };
 const DARK = "FF1F2937";
 const LIGHT = "FFF3F4F6";
@@ -53,7 +54,7 @@ const sheetName = (name: string, used: Set<string>) => {
 
 const textWidth = (v: Cell, type: ColType | undefined) => {
   if (v === null || v === undefined) return 0;
-  if (v instanceof Date) return 10;
+  if (v instanceof Date) return type === "datetime" ? 16 : 10;
   if (typeof v === "number") return type === "pct" ? 7 : Math.abs(v).toLocaleString("en-US", { maximumFractionDigits: 2 }).length + 3;
   return v.length;
 };
@@ -97,7 +98,7 @@ export async function toXlsx(doc: Doc): Promise<Buffer> {
       if (si === 0 && sheet.sections.length === 1) freezeAt = head.number;
 
       const put = (values: Cell[], total: boolean) => {
-        const row = ws.addRow(values.map((v) => (v === undefined ? null : v)));
+        const row = ws.addRow(values.map((v) => (v === undefined ? null : v instanceof Date ? localClock(v) : v)));
         s.columns.forEach((c, i) => {
           const cell = row.getCell(i + 1);
           const fmt = FORMAT[c.type ?? "text"];
@@ -125,13 +126,19 @@ export async function toXlsx(doc: Doc): Promise<Buffer> {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
+/**
+ * Excel no tiene zona horaria: guarda la fecha tal como se ve. ExcelJS la escribe en UTC, así que se corre
+ * a la hora local del servidor (la misma que usa el resto de la aplicación).
+ */
+const localClock = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000);
+
 const isNumeric = (t: ColType | undefined) => t === "money" || t === "int" || t === "pct";
 
 /** El mismo documento en CSV (con BOM para que Excel lea los acentos). Las hojas van una tras otra. */
 export function toCsv(doc: Doc): string {
   const date = (d: Date) => d.toLocaleDateString("es-HN", { day: "2-digit", month: "2-digit", year: "numeric" });
   const cell = (v: Cell, type?: ColType) => {
-    if (v instanceof Date) return date(v);
+    if (v instanceof Date) return type === "datetime" ? `${date(v)} ${v.toLocaleTimeString("es-HN", { hour: "2-digit", minute: "2-digit", hour12: false })}` : date(v);
     if (typeof v === "number") {
       if (type === "pct") return String(Math.round(v * 1000) / 10);
       return Number.isInteger(v) ? String(v) : v.toFixed(2);

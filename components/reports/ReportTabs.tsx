@@ -11,7 +11,7 @@ const TABS = [
   { href: "/admin/reportes/ganancias", label: "Ganancias", Icon: PiggyBank, keep: true },
   { href: "/admin/reportes/impuestos", label: "Impuestos SAR", Icon: Landmark, keep: true },
   { href: "/admin/reportes/cobros", label: "Cobros", Icon: Printer, keep: true },
-  { href: "/admin/reportes/caja", label: "Cierre de caja", Icon: Wallet, keep: false },
+  { href: "/admin/reportes/caja", label: "Caja", Icon: Wallet, keep: true },
 ];
 
 /** Pestañas de reportes. El periodo elegido se conserva al cambiar de pestaña. */

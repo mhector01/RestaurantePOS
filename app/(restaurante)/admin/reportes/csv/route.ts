@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tipo = url.searchParams.get("tipo") ?? "ventas";
   if (!isReportKind(tipo)) return new Response("Reporte desconocido", { status: 400 });
-  const sp = Object.fromEntries(url.searchParams) as { p?: string; desde?: string; hasta?: string };
+  const sp = Object.fromEntries(url.searchParams) as Record<string, string | undefined>;
   const period = resolvePeriod(sp, tipo.startsWith("libro") || tipo === "impuestos" ? "mesant" : "mes");
   const last = new Date(period.end.getTime() - 86_400_000);
 
@@ -26,7 +26,7 @@ export async function GET(request: Request) {
     business: (await getBusiness()).name,
     title: `Reporte: ${report.title}`,
     period: `${date(period.start)} al ${date(last)}`,
-    sheets: await report.sheets(period),
+    sheets: await report.sheets(period, sp),
   };
   const name = `${tipo}-${isoDay(period.start)}_${isoDay(last)}`;
 
