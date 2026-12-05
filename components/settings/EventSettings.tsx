@@ -12,11 +12,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 /** Ajustes → Eventos: encender el módulo y los tipos de evento que ofrece el restaurante. */
-export function EventSettings({ enabled, types }: { enabled: boolean; types: string[] }) {
+export function EventSettings({ enabled, types, quoteTerms }: { enabled: boolean; types: string[]; quoteTerms: string }) {
   const router = useRouter();
   const [on, setOn] = useState(enabled);
   const [list, setList] = useState(types);
   const [draft, setDraft] = useState("");
+  const [terms, setTerms] = useState(quoteTerms);
   const [saving, setSaving] = useState(false);
 
   const add = () => {
@@ -29,7 +30,7 @@ export function EventSettings({ enabled, types }: { enabled: boolean; types: str
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    const res = await callAction(() => saveEventSettings({ enabled: on, types: list }));
+    const res = await callAction(() => saveEventSettings({ enabled: on, types: list, quoteTerms: terms }));
     setSaving(false);
     if (!res.success) return void toast.error(res.error ?? "No se pudo guardar");
     toast.success("Ajustes de eventos guardados");
@@ -96,6 +97,21 @@ export function EventSettings({ enabled, types }: { enabled: boolean; types: str
           )}
           <p className="text-xs text-muted-foreground">Quitar un tipo no cambia los eventos que ya lo usan.</p>
         </div>
+      )}
+
+      {on && (
+        <label className="block space-y-1.5">
+          <span className="block text-sm font-medium">Condiciones de la cotización</span>
+          <textarea
+            value={terms}
+            onChange={(e) => setTerms(e.target.value)}
+            rows={4}
+            maxLength={800}
+            placeholder={"Ej.\nPrecios incluyen ISV.\nSe reserva con el 50 % de anticipo.\nCotización válida por 15 días."}
+            className="w-full rounded-xl border border-input bg-card px-3 py-2.5 text-sm outline-none focus:border-primary resize-y"
+          />
+          <span className="block text-xs text-muted-foreground">Salen al pie de cada cotización en PDF. Déjalo vacío si no quieres condiciones.</span>
+        </label>
       )}
 
       <div className="flex flex-wrap items-center gap-3">

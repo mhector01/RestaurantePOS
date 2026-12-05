@@ -60,13 +60,13 @@ async function recomputePaid(tx: Tx, eventId: number) {
 // Ajustes
 // ---------------------------------------------------------------------------
 
-export async function saveEventSettings(input: { enabled: boolean; types: string[] }): Promise<Result> {
+export async function saveEventSettings(input: { enabled: boolean; types: string[]; quoteTerms: string }): Promise<Result> {
   await requireAdmin("OWNER");
   const types = cleanEventTypes(Array.isArray(input.types) ? input.types : []);
   if (input.enabled && types.length === 0) return { success: false, error: "Deja al menos un tipo de evento" };
   await rootPrisma.restaurant.update({
     where: { id: await currentRestaurantId() },
-    data: { eventsEnabled: !!input.enabled, eventTypes: types },
+    data: { eventsEnabled: !!input.enabled, eventTypes: types, quoteTerms: String(input.quoteTerms ?? "").trim().slice(0, 800) },
   });
   revalidatePath("/admin", "layout");
   return { success: true };
