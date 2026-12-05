@@ -43,6 +43,7 @@ model Restaurant {
   // Eventos y encargos (cotizaciones con anticipos). Apagado = no aparece en el panel.
   eventsEnabled   Boolean   @default(false)
   eventTypes      String[]  @default(["Cena navideña", "Graduación", "Bautizo", "Cumpleaños", "Boda", "Encargo"])
+  quoteTerms      String    @default("") // Condiciones al pie de la cotización en PDF (anticipo, vigencia…)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
