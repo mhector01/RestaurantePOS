@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Ban, CheckCircle2, Loader2, Plus, ReceiptText, RotateCcw, X } from "lucide-react";
+import { Ban, CheckCircle2, HandCoins, Loader2, Plus, ReceiptText, RotateCcw, X } from "lucide-react";
 import { addEventPayment, setEventStatus, voidEventPayment } from "@/app/event-actions";
 import { callAction } from "@/lib/client-action";
 import { BUSINESS, formatMoney } from "@/lib/config";
@@ -14,6 +14,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { cn } from "@/lib/utils";
 import type { ReceiptData } from "@/lib/quote-pdf";
 import { ReceiptDialog } from "@/components/events/ReceiptDialog";
+import { ChargeDialog } from "@/components/events/ChargeDialog";
+import { InvoiceActions } from "@/components/fiscal/InvoiceActions";
 
 export interface PanelPayment {
   id: number;
@@ -35,8 +37,19 @@ export interface OpenShift {
   name: string;
 }
 
+/** El evento ya se cobró: su venta y su factura. */
+export interface EventCharged {
+  at: string; // ya con formato
+  method: string; // ya con texto
+  balance: number;
+  invoice: { id: number; number: string; voided: boolean } | null;
+}
+
 interface Props {
   id: number;
+  number: number;
+  customerName: string;
+  charged: EventCharged | null;
   status: string;
   total: number;
   paid: number;
@@ -47,12 +60,14 @@ interface Props {
 }
 
 /** Columna del evento: total, anticipos, saldo y los botones para cambiar el estado. */
-export function EventPanel({ id, status, total, paid, cancelReason, payments, shifts }: Props) {
+export function EventPanel({ id, number, customerName, charged, status, total, paid, cancelReason, payments, shifts }: Props) {
   const router = useRouter();
-  const balance = eventBalance({ total, paid });
+  // Cobrado: la venta saldó lo que faltaba
+  const balance = charged ? 0 : eventBalance({ total, paid });
   const [busy, setBusy] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [charging, setCharging] = useState(false);
   const [voiding, setVoiding] = useState<PanelPayment | null>(null);
   const [receipt, setReceipt] = useState<ReceiptData | null>(null);
   // Recién registrado: se abre su comprobante en cuanto llega en la lista
@@ -76,15 +91,44 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments, sh
           <span className="text-right font-semibold">{formatMoney(total)}</span>
           <span className="text-muted-foreground">Anticipos</span>
           <span className="text-right">{formatMoney(paid)}</span>
+          {charged && (
+            <>
+              <span className="text-muted-foreground">Saldo cobrado</span>
+              <span className="text-right">{formatMoney(charged.balance)}</span>
+            </>
+          )}
         </div>
         <div className="flex items-end justify-between border-t pt-3">
           <span className="text-sm text-muted-foreground">Saldo pendiente</span>
           <span className={cn("text-2xl font-semibold tabular", balance === 0 ? "text-emerald-400" : "")}>{formatMoney(balance)}</span>
         </div>
-        {status !== "CANCELLED" && balance > 0 && (
-          <Button onClick={() => setPaying(true)} className="w-full h-11 rounded-xl">
-            <Plus /> Registrar anticipo
-          </Button>
+        {(status === "QUOTE" || status === "CONFIRMED") && (
+          <div className="grid gap-2">
+            <Button onClick={() => setCharging(true)} className="w-full h-11 rounded-xl">
+              <HandCoins /> Cobrar evento
+            </Button>
+            {balance > 0 && (
+              <Button variant="outline" onClick={() => setPaying(true)} className="w-full h-11 rounded-xl">
+                <Plus /> Registrar anticipo
+              </Button>
+            )}
+          </div>
+        )}
+        {charged && (
+          <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2.5 text-sm space-y-1">
+            <p className="font-medium text-emerald-300">Cobrado · {charged.at}</p>
+            <p className="text-muted-foreground">
+              {charged.balance > 0 ? `Saldo ${formatMoney(charged.balance)} en ${charged.method.toLowerCase()}` : "Pagado completo con anticipos"}
+            </p>
+            {charged.invoice ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className={cn("tabular", charged.invoice.voided && "line-through text-muted-foreground")}>Factura {charged.invoice.number}</span>
+                <InvoiceActions id={charged.invoice.id} number={charged.invoice.number} voided={charged.invoice.voided} />
+              </div>
+            ) : (
+              <p className="text-muted-foreground">Sin factura (facturación apagada o sin rango CAI).</p>
+            )}
+          </div>
         )}
       </section>
 
@@ -101,9 +145,7 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments, sh
         )}
         {status === "CONFIRMED" && (
           <>
-            <Button variant="outline" disabled={!!busy} onClick={() => move("DONE", "Evento marcado como realizado")} className="w-full h-11 rounded-xl">
-              {busy === "DONE" ? <Loader2 className="animate-spin" /> : <CheckCircle2 />} Marcar realizado
-            </Button>
+            <p className="text-sm text-muted-foreground">Confirmado. Al terminar, usa “Cobrar evento”: queda realizado con su factura.</p>
             <Button variant="ghost" disabled={!!busy} onClick={() => move("QUOTE", "Volvió a cotización")} className="w-full h-10 rounded-xl text-muted-foreground">
               <RotateCcw /> Volver a cotización
             </Button>
@@ -112,9 +154,11 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments, sh
         {status === "DONE" && (
           <>
             <p className="text-sm text-emerald-400">Realizado.</p>
-            <Button variant="ghost" disabled={!!busy} onClick={() => move("CONFIRMED", "Volvió a confirmado")} className="w-full h-10 rounded-xl text-muted-foreground">
-              <RotateCcw /> Volver a confirmado (para editar)
-            </Button>
+            {!charged && (
+              <Button variant="ghost" disabled={!!busy} onClick={() => move("CONFIRMED", "Volvió a confirmado")} className="w-full h-10 rounded-xl text-muted-foreground">
+                <RotateCcw /> Volver a confirmado (para editar)
+              </Button>
+            )}
           </>
         )}
         {(status === "QUOTE" || status === "CONFIRMED") && (
@@ -158,7 +202,7 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments, sh
                   >
                     <ReceiptText className="size-4" />
                   </button>
-                  {!voided && (
+                  {!voided && !charged && (
                     <button
                       type="button"
                       onClick={() => setVoiding(p)}
@@ -175,6 +219,16 @@ export function EventPanel({ id, status, total, paid, cancelReason, payments, sh
         )}
       </section>
 
+      <ChargeDialog
+        open={charging}
+        onClose={() => setCharging(false)}
+        id={id}
+        number={number}
+        customerName={customerName}
+        total={total}
+        paid={paid}
+        shifts={shifts}
+      />
       <PaymentDialog open={paying} onClose={() => setPaying(false)} id={id} balance={balance} shifts={shifts} onPaid={setJustPaid} />
       <ReceiptDialog
         data={shownReceipt}

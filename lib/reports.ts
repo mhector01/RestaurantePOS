@@ -35,7 +35,7 @@ function estimateCosts<T extends CostLine>(lines: T[]) {
 
 export async function salesSummary(period: Period) {
   const [payments, prevPayments, lines, prevLines] = await Promise.all([
-    prisma.payment.findMany({ where: { createdAt: { gte: period.start, lt: period.end } }, select: { amount: true, tip: true, method: true, cardAmount: true, mixedWith: true, orderId: true, createdAt: true } }),
+    prisma.payment.findMany({ where: { createdAt: { gte: period.start, lt: period.end } }, select: { amount: true, tip: true, method: true, cardAmount: true, mixedWith: true, prepaid: true, orderId: true, createdAt: true } }),
     prisma.payment.findMany({ where: { createdAt: { gte: period.prevStart, lt: period.prevEnd } }, select: { amount: true, orderId: true } }),
     prisma.saleLine.findMany({ where: { createdAt: { gte: period.start, lt: period.end } } }),
     prisma.saleLine.aggregate({ where: { createdAt: { gte: period.prevStart, lt: period.prevEnd } }, _sum: { quantity: true } }),
@@ -83,15 +83,17 @@ export async function salesSummary(period: Period) {
   const WEEK = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
   const weekdays = [1, 2, 3, 4, 5, 6, 0].map((d) => ({ key: String(d), label: WEEK[d].slice(0, 3), long: WEEK[d], value: round2(byWeekday[d]) }));
 
-  const methods = { CASH: 0, CARD: 0, TRANSFER: 0 } as Record<string, number>;
+  // PREPAID: eventos cobrados, la parte que ya se había pagado con anticipos
+  const methods = { CASH: 0, CARD: 0, TRANSFER: 0, PREPAID: 0 } as Record<string, number>;
   for (const p of payments) {
     const split = paymentSplit(p);
     methods.CASH += split.cash;
     methods.CARD += split.card;
     methods.TRANSFER += split.transfer;
+    methods.PREPAID += split.prepaid;
   }
 
-  const channel = { MESA: 0, LLEVAR: 0 } as Record<string, number>;
+  const channel = { MESA: 0, LLEVAR: 0, EVENTO: 0 } as Record<string, number>;
   const waiters = new Map<string, { total: number; orders: Set<number> }>();
   for (const l of lines) {
     channel[l.channel] = (channel[l.channel] ?? 0) + l.total;
@@ -405,7 +407,7 @@ export async function discountSummary(period: Period) {
 export async function tipSummary(period: Period) {
   const rows = await prisma.payment.findMany({
     where: { createdAt: { gte: period.start, lt: period.end }, tip: { gt: 0 } },
-    select: { tip: true, amount: true, method: true, cardAmount: true, mixedWith: true, order: { select: { user: { select: { name: true } } } } },
+    select: { tip: true, amount: true, method: true, cardAmount: true, mixedWith: true, prepaid: true, order: { select: { user: { select: { name: true } } } } },
   });
   const byWaiter = new Map<string, { count: number; amount: number; sales: number }>();
   let cash = 0;

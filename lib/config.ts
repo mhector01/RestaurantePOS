@@ -35,4 +35,5 @@ export const PAYMENT_LABEL: Record<string, string> = {
   CARD: "Tarjeta",
   TRANSFER: "Transferencia",
   MIXED: "Pago mixto",
+  PREPAID: "Anticipos", // Evento pagado completo con anticipos
 };

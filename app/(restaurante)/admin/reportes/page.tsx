@@ -111,6 +111,7 @@ export default async function VentasReportPage({ searchParams }: { searchParams:
                 { label: "Efectivo", value: s.methods.CASH, color: "var(--series-3)" },
                 { label: "Tarjeta", value: s.methods.CARD, color: "var(--series-1)" },
                 { label: "Transferencia", value: s.methods.TRANSFER ?? 0, color: "var(--series-4)" },
+                ...(s.methods.PREPAID ? [{ label: "Anticipos de eventos", value: s.methods.PREPAID, color: "var(--series-5)" }] : []),
               ]}
             />
           </Panel>
@@ -119,6 +120,7 @@ export default async function VentasReportPage({ searchParams }: { searchParams:
               parts={[
                 { label: "En mesa", value: s.channel.MESA ?? 0, color: "var(--series-1)" },
                 { label: "Para llevar", value: s.channel.LLEVAR ?? 0, color: "var(--series-2)" },
+                ...(s.channel.EVENTO ? [{ label: "Eventos", value: s.channel.EVENTO, color: "var(--series-5)" }] : []),
               ]}
             />
           </Panel>

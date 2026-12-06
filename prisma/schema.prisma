@@ -299,6 +299,9 @@ model Payment {
   cardAmount   Float             @default(0) // MIXED: lo que no fue en efectivo (consumo + propina)
   mixedWith    String            @default("CARD") // MIXED: CARD o TRANSFER
   reference    String            @default("") // Transferencia: número o referencia del comprobante
+  // Cobro de un evento: parte del total que ya se pagó con anticipos (entró a la caja al recibirlos)
+  prepaid      Float             @default(0)
+  event        Event?
   invoices     Invoice[]
   saleLines    SaleLine[]
   discounts    PaymentDiscount[]
@@ -996,6 +999,9 @@ model Event {
   paid          Float          @default(0) // Suma de los anticipos activos
   cancelReason  String?
   createdBy     String?
+  // Cobro del evento: la venta por el total (con su factura)
+  paymentId     Int?           @unique
+  payment       Payment?       @relation(fields: [paymentId], references: [id], onDelete: SetNull)
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
   items         EventItem[]

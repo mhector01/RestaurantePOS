@@ -46,6 +46,7 @@ interface SalesInput {
   lines: InvoiceLine[]; // mismas posiciones que items (de buildInvoiceLines), ya con el descuento aplicado
   discounts?: number[]; // descuento (con ISV) de cada línea, mismas posiciones
   at?: Date; // Fecha de la venta (cobros hechos sin conexión); por defecto, ahora
+  channel?: string; // EVENTO para el cobro de un evento; por defecto MESA o LLEVAR según la mesa
 }
 
 async function writeSales(db: Tx, input: SalesInput) {
@@ -75,7 +76,7 @@ async function writeSales(db: Tx, input: SalesInput) {
       return {
         paymentId: input.paymentId,
         orderId: input.orderId,
-        productId: item.productId,
+        productId: item.productId || null, // 0 = línea libre de un evento (sin plato del menú)
         name: item.name,
         categoryName: product?.category.name ?? "Sin categoría",
         isCombo: product?.isCombo ?? false,
@@ -87,7 +88,7 @@ async function writeSales(db: Tx, input: SalesInput) {
         cost: round2(unitCost * item.quantity),
         discount: round2(input.discounts?.[idx] ?? 0),
         waiterName: order?.user?.name ?? null,
-        channel: order?.table.number === 0 ? "LLEVAR" : "MESA",
+        channel: input.channel ?? (order?.table.number === 0 ? "LLEVAR" : "MESA"),
         ...(input.at ? { createdAt: input.at } : {}),
       };
     }),

@@ -144,7 +144,8 @@ export default async function EventosPage({ searchParams }: { searchParams: Prom
               <h2 className="px-4 sm:px-5 py-2.5 text-sm font-semibold capitalize bg-muted/40 border-b">{g.day}</h2>
               <ul className="divide-y">
                 {g.items.map((e) => {
-                  const balance = eventBalance(e);
+                  // Cobrado: la venta saldó el total (los anticipos más el saldo)
+                  const balance = e.paymentId ? 0 : eventBalance(e);
                   return (
                     <li key={e.id}>
                       <Link href={`/admin/eventos/${e.id}`} className="px-4 sm:px-5 py-3 flex items-center gap-3 hover:bg-muted/40">
@@ -164,7 +165,7 @@ export default async function EventosPage({ searchParams }: { searchParams: Prom
                         <div className="text-right text-sm tabular">
                           <p className="font-semibold">{formatMoney(e.total)}</p>
                           <p className={cn("text-xs", balance === 0 ? "text-emerald-400" : "text-muted-foreground")}>
-                            {balance === 0 ? "Pagado" : e.paid > 0 ? `Saldo ${formatMoney(balance)}` : "Sin anticipo"}
+                            {e.paymentId ? "Cobrado" : balance === 0 ? "Pagado" : e.paid > 0 ? `Saldo ${formatMoney(balance)}` : "Sin anticipo"}
                           </p>
                         </div>
                         <span className={cn("hidden sm:inline-flex h-6 px-2 rounded-full text-xs font-medium items-center", STATUS_STYLE[e.status])}>
