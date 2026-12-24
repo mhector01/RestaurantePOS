@@ -13,6 +13,8 @@ interface Props {
   title?: string;
   subtitle?: string;
   onSuccess?: () => void;
+  /** Autorizar algo con este PIN en vez de iniciar sesión. Devuelve el error a mostrar, o null si salió bien. */
+  onPin?: (pin: string) => Promise<string | null>;
   /** Pantalla de inicio bloqueada: en vez de "Volver", muestra accesos a cocina y administración. */
   lockScreen?: boolean;
 }
@@ -24,35 +26,42 @@ export function PinPad({
   title = "¿Quién atiende?",
   subtitle = "Ingresa tu PIN de 4 dígitos",
   onSuccess,
+  onPin,
   lockScreen = false,
 }: Props) {
   const { loginWaiter, refresh } = usePosActions();
   const [pin, setPin] = useState("");
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const submit = useCallback(
     async (value: string) => {
       setLoading(true);
-      const res = await loginWaiter(value);
-      if (res?.error) {
-        setError(true);
+      const fail = (message: string) => {
+        setError(message);
         setPin("");
         setLoading(false);
         if (navigator.vibrate) navigator.vibrate(150);
+      };
+      if (onPin) {
+        const problem = await onPin(value);
+        if (problem) fail(problem);
+        else onSuccess?.();
         return;
       }
+      const res = await loginWaiter(value);
+      if (res?.error) return fail("PIN incorrecto, intenta de nuevo");
       toast.success(`Hola, ${res.name}`);
       refresh();
       onSuccess?.();
     },
-    [loginWaiter, refresh, onSuccess]
+    [loginWaiter, refresh, onSuccess, onPin]
   );
 
   const press = useCallback(
     (num: string) => {
       if (loading || pin.length >= 4) return;
-      setError(false);
+      setError(null);
       const next = pin + num;
       setPin(next);
       if (next.length === 4) submit(next);
@@ -111,7 +120,7 @@ export function PinPad({
             <Loader2 className="size-4 animate-spin" /> Verificando…
           </span>
         ) : error ? (
-          <span className="text-destructive">PIN incorrecto, intenta de nuevo</span>
+          <span className="text-destructive">{error}</span>
         ) : null}
       </div>
 

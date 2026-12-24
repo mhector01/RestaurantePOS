@@ -12,6 +12,7 @@ import { outOfStockProductIds } from "@/lib/stock";
 import { partsLabel } from "@/lib/combos";
 import { getFiscalSettings } from "@/lib/invoicing";
 import { discountRules, tipRules } from "@/lib/discount-server";
+import { getRestaurant } from "@/lib/tenant";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -19,14 +20,14 @@ interface Props {
   tableNumber: number;
   /** Para llevar: se trabaja sobre un pedido concreto (puede haber varios a la vez). */
   takeoutOrderId?: number;
-  waiter: { id: number; name: string };
+  waiter: { id: number; name: string; role: string };
 }
 
 /** Pantalla de pedido: la usan las mesas (/mesa/[id]) y los pedidos para llevar (/llevar/[id]). */
 export async function OrderScreen({ tableId, tableNumber, takeoutOrderId, waiter }: Props) {
   const takeout = takeoutOrderId !== undefined;
 
-  const [productos, categorias, order, soldOut, fiscal, rules, tips] = await Promise.all([
+  const [productos, categorias, order, soldOut, fiscal, rules, tips, restaurant] = await Promise.all([
     prisma.product.findMany({
       orderBy: { name: "asc" },
       include: {
@@ -49,6 +50,7 @@ export async function OrderScreen({ tableId, tableNumber, takeoutOrderId, waiter
     getFiscalSettings(),
     discountRules(),
     tipRules(),
+    getRestaurant(),
   ]);
 
   // Mesas: lo de cocina de cualquier cuenta de la mesa (puede haber algo listo de una cuenta ya cobrada).
@@ -185,6 +187,7 @@ export async function OrderScreen({ tableId, tableNumber, takeoutOrderId, waiter
         paid={paid}
         soldOut={soldOut}
         invoicing={fiscal.enabled}
+        removalPin={!!restaurant?.removalPin && waiter.role !== "ADMIN"}
         discountRules={rules}
         tipRules={tips}
         waiterName={order?.user?.name ?? waiter.name}

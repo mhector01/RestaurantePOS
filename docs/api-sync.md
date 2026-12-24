@@ -71,15 +71,17 @@ POST /api/sync/push
 |---|---|
 | `order.open` | `orderUid`, y `tableId` o `takeout: true`; opcionales `name`, `phone`. Si la mesa ya tenía cuenta abierta en el servidor, se juntan (`result.merged`) y el `orderUid` del aparato apunta a esa cuenta. |
 | `order.addItem` | `orderUid`, `productId`, `price` (el que tenía el aparato), `quantity`, `selection` (combos: `{ slotId: optionId }`). Si el precio difiere del menú, se respeta el del aparato y queda `CONFLICT`. |
-| `order.removeItem` | `orderUid`, `productId`, `variant`, `price`, `quantity` |
+| `order.removeItem` | `orderUid`, `productId`, `variant`, `price`, `quantity`; opcionales `authorizedById`, `authorizedByName` (ver abajo) |
 | `order.setName` | `orderUid`, `name`, `phone` |
-| `order.clear` | `orderUid` |
-| `order.cancelTakeout` | `orderUid` |
+| `order.clear` | `orderUid`; opcionales `authorizedById`, `authorizedByName` |
+| `order.cancelTakeout` | `orderUid`; opcionales `authorizedById`, `authorizedByName` |
 | `kitchen.orderReady` / `kitchen.orderServed` | `orderUid` |
 | `payment.charge` | Ver abajo. |
 | `shift.open` | Turnos de caja: `shiftUid` (UUID que pone el aparato), `openingCash`, `userId`, `userName`. Abre el turno de la caja del aparato a la hora del aparato. Si la caja ya tenía turno abierto, todo se junta con ese turno (`CONFLICT`, `result.merged`). |
 | `shift.movement` | `shiftId` o `shiftUid`, `type` (WITHDRAWAL, EXPENSE, DEPOSIT, TIP_PAYOUT), `amount`, `reason`, `category` (gastos), `userId`, `userName`, `authorizedById`, `authorizedByName`. Si el turno ya estaba cerrado, o una salida pasa del límite sin encargado, se anota igual y queda `CONFLICT`. |
 | `shift.close` | `shiftId` o `shiftUid`, `countedCash` (total), `note`, `userId`, `userName`. El servidor calcula el esperado y la diferencia. Si el turno ya estaba cerrado, no se aplica (`CONFLICT`). |
+
+Si el restaurante pide autorización para quitar productos (`rules.removalPin` del catálogo), `order.removeItem`, `order.clear` y `order.cancelTakeout` llevan al encargado que puso su PIN. Sin él (y si `waiterId` no es encargado) se aplican igual, quedan en el reporte de borrados como "sin autorización" y la operación queda `CONFLICT`.
 
 `payment.charge` lleva:
 - `orderUid`, `paymentUid` (UUID del pago) y `method`;

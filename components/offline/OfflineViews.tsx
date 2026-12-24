@@ -384,6 +384,7 @@ export function OfflineOrder({
         paid={order?.paid ?? 0}
         soldOut={snapshot.outOfStock}
         invoicing={catalog.fiscal.enabled}
+        removalPin={catalog.rules.removalPin && catalog.users.find((u) => u.id === waiter.id)?.role !== "ADMIN"}
         discountRules={{ limit: catalog.rules.discountLimit, seniorPercent: catalog.rules.seniorPercent }}
         tipRules={{ enabled: catalog.rules.tipEnabled, percent: catalog.rules.tipPercent }}
         waiterName={opener ?? waiter.name}
