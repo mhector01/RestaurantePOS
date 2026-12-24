@@ -2,7 +2,7 @@
 
 // Turnos de caja: ajustes del restaurante y cajas (docs/plan-turnos-caja.md).
 import { revalidatePath } from "next/cache";
-import { cookies, headers } from "next/headers";
+import { cookies } from "next/headers";
 import prisma from "@/lib/prisma";
 import { rootPrisma } from "@/lib/prisma-base";
 import { requireAdmin } from "@/lib/session";
@@ -12,9 +12,7 @@ import { lockOpenShift } from "@/lib/cash-movements";
 import { OpError, runOp } from "@/lib/ops/db";
 import { addMovementTx, cleanMovement, closeShiftTx, lockShiftForClose, openShiftTx } from "@/lib/ops/cash";
 import { REGISTER_COOKIE, currentRegister } from "@/lib/cash-server";
-import { WAITER_COOKIE, verifiedWaiterId } from "@/lib/waiter-session";
-import { pinWhere } from "@/lib/pin";
-import { PIN_LIMIT, blockedMinutes, clearFailures, registerFailure } from "@/lib/rate-limit";
+import { managerFromPin, posUser, userByPin } from "@/lib/pos-auth";
 
 type Result = { success: boolean; error?: string };
 
@@ -86,27 +84,6 @@ export async function setRegisterActive(id: number, active: boolean): Promise<Re
 // PUNTO DE VENTA: elegir caja y abrir turno
 // ---------------------------------------------------------------------------
 
-/** Quién tiene la sesión de mesero abierta en este navegador. */
-async function posUser() {
-  const id = verifiedWaiterId((await cookies()).get(WAITER_COOKIE)?.value);
-  return id ? prisma.user.findUnique({ where: { id: Number(id) } }) : null;
-}
-
-/** Persona dueña de este PIN, con freno contra intentos (igual que el PIN de encargado). */
-async function userByPin(pin: string) {
-  const h = await headers();
-  const key = `cash-pin:${h.get("host")}:${h.get("x-forwarded-for")?.split(",")[0]?.trim() || "local"}`;
-  const wait = blockedMinutes(key);
-  if (wait) return { error: `Demasiados intentos de PIN. Espera ${wait} min.` };
-  const user = /^\d{4}$/.test(pin) ? await prisma.user.findFirst({ where: await pinWhere(pin) }) : null;
-  if (!user) {
-    registerFailure(key, PIN_LIMIT);
-    return { error: "PIN incorrecto" };
-  }
-  clearFailures(key);
-  return { user };
-}
-
 /** Caja en la que cobra este navegador (cuando el restaurante tiene varias). */
 export async function chooseRegister(id: number): Promise<Result> {
   if (!(await posUser())) return { success: false, error: "Entra con tu PIN primero" };
@@ -162,15 +139,6 @@ export async function openShift(input: { openingCash: number; pin?: string }): P
 // ---------------------------------------------------------------------------
 // PUNTO DE VENTA: movimientos de efectivo del turno
 // ---------------------------------------------------------------------------
-
-/** Encargado dueño del PIN (para autorizar). */
-async function managerFromPin(pin: string | undefined) {
-  if (!pin) return { error: "Hace falta el PIN de un encargado" };
-  const r = await userByPin(pin);
-  if ("error" in r) return { error: r.error };
-  if (r.user.role !== "ADMIN") return { error: `${r.user.name} no es encargado` };
-  return { user: r.user };
-}
 
 /** Quién anota y el turno abierto de la caja de este navegador. */
 async function movementContext() {

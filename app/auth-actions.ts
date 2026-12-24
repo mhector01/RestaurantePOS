@@ -260,6 +260,18 @@ export async function saveDiscountSettings(input: { limit: number; seniorPercent
   return { success: true };
 }
 
+/** Pedir el PIN de un encargado para quitar productos, vaciar cuentas o cancelar pedidos para llevar. */
+export async function saveRemovalSettings(input: { enabled: boolean }): Promise<Result> {
+  await requireAdmin("OWNER");
+  const enabled = !!input.enabled;
+  if (enabled && (await prisma.user.count({ where: { role: "ADMIN" } })) === 0) {
+    return { success: false, error: "Primero marca al menos un encargado en Personal: sin él nadie podría autorizar" };
+  }
+  await rootPrisma.restaurant.update({ where: { id: await currentRestaurantId() }, data: { removalPin: enabled } });
+  revalidatePath("/", "layout");
+  return { success: true };
+}
+
 /** Propina sugerida: activar o no, y el % que sale en la pre-cuenta y al cobrar. */
 export async function saveTipSettings(input: { enabled: boolean; percent: number }): Promise<Result> {
   await requireAdmin("OWNER");

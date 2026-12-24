@@ -8,7 +8,9 @@ import { normalizeShape } from "@/lib/floor";
 import { requireAdmin } from "@/lib/session";
 import { planLimitProblem } from "@/lib/subscription";
 import { deleteImage } from "@/lib/uploads";
-import { currentRestaurantId } from "@/lib/tenant";
+import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
+import { managerFromPin, posUser } from "@/lib/pos-auth";
+import type { RemovalLog } from "@/lib/ops/removals";
 import { WAITER_COOKIE, signWaiterId, verifiedWaiterId } from "@/lib/waiter-session";
 import { PIN_LIMIT, blockedMinutes, clearFailures, registerFailure } from "@/lib/rate-limit";
 import { currentPinHash, pinWhere } from "@/lib/pin";
@@ -113,22 +115,45 @@ export async function incrementOrderItem(orderItemId: number, mesaId: number) {
   refreshTable(mesaId);
 }
 
+/**
+ * Permiso para quitar productos de una cuenta. Con el ajuste apagado cualquiera puede y no se registra.
+ * Encendido, lo autoriza un encargado: con su propia sesión o poniendo su PIN.
+ */
+async function removalPermission(pin?: string): Promise<{ error: string } | { log?: RemovalLog }> {
+  if (!(await getRestaurant())?.removalPin) return {};
+  const session = await posUser();
+  if (!session) return { error: "Entra con tu PIN primero" };
+  if (session.role === "ADMIN") return { log: { userName: session.name, authorizedByName: session.name } };
+  const m = await managerFromPin(pin);
+  if ("error" in m) return { error: m.error ?? "PIN incorrecto" };
+  return { log: { userName: session.name, authorizedByName: m.user.name } };
+}
+
 /** Resta una unidad de un producto. Si llega a cero, quita la línea. */
-export async function removeProductFromOrder(orderItemId: number, mesaId: number) {
-  await runOp((tx) => order.removeOne(tx, orderItemId, mesaId));
+export async function removeProductFromOrder(orderItemId: number, mesaId: number, pin?: string) {
+  const p = await removalPermission(pin);
+  if ("error" in p) return { success: false, error: p.error };
+  await runOp((tx) => order.removeOne(tx, orderItemId, mesaId, p.log));
   refreshTable(mesaId);
+  return { success: true };
 }
 
 /** Quita una línea completa de la comanda (todas sus unidades). */
-export async function deleteOrderItem(orderItemId: number, mesaId: number) {
-  await runOp((tx) => order.deleteLine(tx, orderItemId, mesaId));
+export async function deleteOrderItem(orderItemId: number, mesaId: number, pin?: string) {
+  const p = await removalPermission(pin);
+  if ("error" in p) return { success: false, error: p.error };
+  await runOp((tx) => order.deleteLine(tx, orderItemId, mesaId, p.log));
   refreshTable(mesaId);
+  return { success: true };
 }
 
 /** Vacía la comanda completa y libera la mesa. */
-export async function clearOrder(orderId: number, mesaId: number) {
-  await runOp((tx) => order.clearOrder(tx, orderId, mesaId));
+export async function clearOrder(orderId: number, mesaId: number, pin?: string) {
+  const p = await removalPermission(pin);
+  if ("error" in p) return { success: false, error: p.error };
+  await runOp((tx) => order.clearOrder(tx, orderId, mesaId, p.log));
   refreshTable(mesaId);
+  return { success: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -157,8 +182,10 @@ export async function createTakeoutOrder(name: string, phone?: string | null) {
 }
 
 /** Cancela un pedido para llevar que aún no se ha cobrado. */
-export async function cancelTakeoutOrder(orderId: number) {
-  const res = await runOp((tx) => order.cancelTakeout(tx, orderId));
+export async function cancelTakeoutOrder(orderId: number, pin?: string) {
+  const p = await removalPermission(pin);
+  if ("error" in p) return { success: false, error: p.error };
+  const res = await runOp((tx) => order.cancelTakeout(tx, orderId, p.log));
   if (!res.success) return { success: false, error: res.error };
   if (res.tableId) refreshTable(res.tableId);
   return { success: true };

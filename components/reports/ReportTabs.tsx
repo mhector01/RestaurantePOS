@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Landmark, LineChart, PiggyBank, Printer, UtensilsCrossed, Wallet } from "lucide-react";
+import { Landmark, LineChart, PiggyBank, Printer, Trash2, UtensilsCrossed, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const TABS = [
@@ -12,18 +12,19 @@ const TABS = [
   { href: "/admin/reportes/impuestos", label: "Impuestos SAR", Icon: Landmark, keep: true },
   { href: "/admin/reportes/cobros", label: "Cobros", Icon: Printer, keep: true },
   { href: "/admin/reportes/caja", label: "Caja", Icon: Wallet, keep: true },
+  { href: "/admin/reportes/borrados", label: "Borrados", Icon: Trash2, keep: true },
 ];
 
-/** Pestañas de reportes. El periodo elegido se conserva al cambiar de pestaña. */
-export function ReportTabs() {
+/** Pestañas de reportes. El periodo elegido se conserva al cambiar de pestaña. "Borrados" solo sale si se usa. */
+export function ReportTabs({ removals }: { removals: boolean }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const qs = params.toString();
   const active = (href: string) => (href === "/admin/reportes" ? pathname === href : pathname.startsWith(href));
   return (
     <nav className="-mx-4 sm:mx-0 mb-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden print:hidden">
-      <div className="flex gap-1.5 px-4 sm:px-0 min-w-max">
-        {TABS.map(({ href, label, Icon, keep }) => (
+      <div className="flex gap-1.5 px-4 sm:px-0 min-w-max sm:min-w-0 sm:flex-wrap">
+        {TABS.filter((t) => removals || t.href !== "/admin/reportes/borrados").map(({ href, label, Icon, keep }) => (
           <Link
             key={href}
             href={keep && qs ? `${href}?${qs}` : href}

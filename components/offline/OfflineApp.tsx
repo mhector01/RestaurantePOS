@@ -166,6 +166,18 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
       const hash = await hashPinHex(catalog.rules.pinKey, pin);
       return cashPerson(catalog.users.find((u) => u.pinHash === hash)?.id);
     };
+    // Quitar productos: igual que removalPermission de app/actions.ts, con los PIN del catálogo
+    const removalPermission = async (pin?: string): Promise<{ error: string } | { auth?: L.RemovalAuth }> => {
+      if (!catalog.rules.removalPin) return {};
+      let manager = cashPerson(waiterRef.current?.id);
+      if (manager?.role !== "ADMIN") {
+        if (!pin) return { error: "Hace falta el PIN de un encargado" };
+        manager = await cashPersonByPin(pin);
+        if (!manager) return { error: "PIN incorrecto" };
+        if (manager.role !== "ADMIN") return { error: `${manager.name} no es encargado` };
+      }
+      return { auth: { authorizedById: manager.id, authorizedByName: manager.name } };
+    };
     const cashResult = (r: { error: string } | object) => ("error" in r ? { success: false, error: r.error as string } : { success: true });
 
     const ok = <T extends object>(r: { error: string } | T) => ("error" in r ? { success: false as const, error: r.error } : null);
@@ -177,11 +189,15 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
       incrementOrderItem: async (lineId: number) => {
         await run((s, c) => L.incrementItem(s, c, lineId));
       },
-      removeProductFromOrder: async (lineId: number) => {
-        await run((s, c) => L.removeOne(s, c, lineId));
+      removeProductFromOrder: async (lineId: number, _mesaId: number, pin?: string) => {
+        const p = await removalPermission(pin);
+        if ("error" in p) return { success: false, error: p.error };
+        return cashResult(await run((s, c) => L.removeOne(s, c, lineId, p.auth)));
       },
-      clearOrder: async (orderId: number) => {
-        await run((s, c) => L.clearOrder(s, c, orderId));
+      clearOrder: async (orderId: number, _mesaId: number, pin?: string) => {
+        const p = await removalPermission(pin);
+        if ("error" in p) return { success: false, error: p.error };
+        return cashResult(await run((s, c) => L.clearOrder(s, c, orderId, p.auth)));
       },
       setOrderName: async (tableId: number, orderId: number | null, name: string, phone?: string | null) => {
         const r = await run((s, c) => L.setName(s, c, { tableId, orderId, name, phone }));
@@ -191,8 +207,10 @@ export function OfflineApp({ snapshot: initialSnapshot, initialState, initialPen
         const r = await run((s, c) => L.createTakeout(s, c, { name, phone }));
         return ok(r) ?? { success: true, orderId: "orderId" in r ? r.orderId : undefined };
       },
-      cancelTakeoutOrder: async (orderId: number) => {
-        const r = await run((s, c) => L.cancelTakeout(s, c, orderId));
+      cancelTakeoutOrder: async (orderId: number, pin?: string) => {
+        const p = await removalPermission(pin);
+        if ("error" in p) return { success: false, error: p.error };
+        const r = await run((s, c) => L.cancelTakeout(s, c, orderId, p.auth));
         return ok(r) ?? { success: true };
       },
       markOrderServed: async (orderId: number) => {
