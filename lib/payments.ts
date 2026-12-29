@@ -9,6 +9,7 @@ export interface PaymentLike {
   method: string; // CASH, CARD, TRANSFER o MIXED
   cardAmount: number; // MIXED: lo que no fue en efectivo (consumo + propina)
   mixedWith?: string | null; // MIXED: CARD o TRANSFER
+  prepaid?: number | null; // Cobro de un evento: parte del consumo ya pagada con anticipos
 }
 
 export interface Split {
@@ -18,23 +19,28 @@ export interface Split {
   tipCash: number;
   tipCard: number;
   tipTransfer: number;
+  /** Parte de la venta pagada antes con anticipos de evento (no entra ahora a la caja). */
+  prepaid: number;
 }
 
-const ZERO: Split = { cash: 0, card: 0, transfer: 0, tipCash: 0, tipCard: 0, tipTransfer: 0 };
+const ZERO: Split = { cash: 0, card: 0, transfer: 0, tipCash: 0, tipCard: 0, tipTransfer: 0, prepaid: 0 };
 
 /**
  * Reparte venta y propina entre efectivo, tarjeta y transferencia. En un pago mixto la propina se
- * reparte en la misma proporción que el total pagado.
+ * reparte en la misma proporción que el total pagado. En el cobro de un evento, lo ya pagado con
+ * anticipos va aparte (prepaid): ese dinero se contó en la caja cuando se recibió.
  */
 export function paymentSplit(p: PaymentLike): Split {
-  const paid = p.amount + p.tip;
-  if (p.method === "CARD") return { ...ZERO, card: p.amount, tipCard: p.tip };
-  if (p.method === "TRANSFER") return { ...ZERO, transfer: p.amount, tipTransfer: p.tip };
-  if (p.method !== "MIXED" || paid <= 0) return { ...ZERO, cash: p.amount, tipCash: p.tip };
+  const prepaid = round2(Math.min(Math.max(p.prepaid ?? 0, 0), p.amount));
+  const due = round2(p.amount - prepaid);
+  const paid = due + p.tip;
+  if (p.method === "CARD") return { ...ZERO, prepaid, card: due, tipCard: p.tip };
+  if (p.method === "TRANSFER") return { ...ZERO, prepaid, transfer: due, tipTransfer: p.tip };
+  if (p.method !== "MIXED" || paid <= 0) return { ...ZERO, prepaid, cash: due, tipCash: p.tip };
   const otherPaid = Math.min(Math.max(p.cardAmount, 0), paid);
   const tipOther = round2((p.tip * otherPaid) / paid);
   const other = round2(otherPaid - tipOther);
-  const base = { ...ZERO, cash: round2(p.amount - other), tipCash: round2(p.tip - tipOther) };
+  const base = { ...ZERO, prepaid, cash: round2(due - other), tipCash: round2(p.tip - tipOther) };
   return p.mixedWith === "TRANSFER" ? { ...base, transfer: other, tipTransfer: tipOther } : { ...base, card: other, tipCard: tipOther };
 }
 

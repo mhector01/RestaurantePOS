@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { ArrowLeft, Phone } from "lucide-react";
 import prisma from "@/lib/prisma";
 import { getBusiness, getRestaurant } from "@/lib/tenant";
-import { formatMoney } from "@/lib/config";
+import { PAYMENT_LABEL, formatMoney } from "@/lib/config";
 import { isoDay } from "@/lib/period";
 import { EVENT_PAYMENT_METHOD_LABEL, EVENT_STATUS_LABEL, hhmm, lineTotal } from "@/lib/events";
 import { menuProducts } from "@/lib/events-server";
@@ -35,6 +35,16 @@ export default async function EventoPage({
       payments: {
         orderBy: { receivedAt: "asc" },
         include: { movements: { where: { type: "EVENT_DEPOSIT", status: "ACTIVE" }, select: { shift: { select: { status: true } } } } },
+      },
+      // Cobro del evento: la venta y su factura (la vigente; si se reemitió, la nueva)
+      payment: {
+        select: {
+          amount: true,
+          prepaid: true,
+          method: true,
+          createdAt: true,
+          invoices: { orderBy: { id: "desc" }, take: 1, select: { id: true, number: true, status: true } },
+        },
       },
     },
   });
@@ -222,6 +232,20 @@ export default async function EventoPage({
         <div className="lg:sticky lg:top-6">
           <EventPanel
             id={event.id}
+            number={event.number}
+            customerName={event.customerName}
+            charged={
+              event.payment
+                ? {
+                    at: when(event.payment.createdAt),
+                    method: PAYMENT_LABEL[event.payment.method] ?? event.payment.method,
+                    balance: Math.round((event.payment.amount - event.payment.prepaid) * 100) / 100,
+                    invoice: event.payment.invoices[0]
+                      ? { id: event.payment.invoices[0].id, number: event.payment.invoices[0].number, voided: event.payment.invoices[0].status === "VOID" }
+                      : null,
+                  }
+                : null
+            }
             status={event.status}
             total={event.total}
             paid={event.paid}

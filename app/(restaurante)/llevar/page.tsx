@@ -48,6 +48,8 @@ export default async function LlevarPage() {
         where: {
           tableId: counter.id,
           OR: [{ status: "OPEN" }, { createdAt: { gte: startOfToday() } }],
+          // Los eventos cobrados desde el panel no son pedidos para llevar
+          NOT: { payments: { some: { event: { isNot: null } } } },
         },
         include: { items: true, payments: true, kitchenItems: true, user: true },
         orderBy: { createdAt: "asc" },

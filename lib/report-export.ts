@@ -32,8 +32,10 @@ async function ventas(period: Period): Promise<Sheet[]> {
       ["Efectivo", s.methods.CASH],
       ["Tarjeta", s.methods.CARD],
       ["Transferencia", s.methods.TRANSFER ?? 0],
+      ...(s.methods.PREPAID ? ([["Anticipos de eventos (pagado antes)", s.methods.PREPAID]] as [string, number][]) : []),
       ["En mesa", s.channel.MESA ?? 0],
       ["Para llevar", s.channel.LLEVAR ?? 0],
+      ...(s.channel.EVENTO ? ([["Eventos", s.channel.EVENTO]] as [string, number][]) : []),
     ],
   };
   const waiters: Section = {
@@ -517,11 +519,13 @@ export async function shiftExport(id: number) {
       discount: true,
       method: true,
       cardAmount: true,
+      prepaid: true,
       mixedWith: true,
       reference: true,
       syncedAt: true,
       order: { select: { id: true, name: true, table: { select: { number: true } }, user: { select: { name: true } } } },
       invoices: { select: { number: true, status: true } },
+      event: { select: { number: true } },
     },
   });
   const closed = s.status === "CLOSED";
@@ -576,6 +580,7 @@ export async function shiftExport(id: number) {
           ["Efectivo", s.counts.CASH, s.sales.cash],
           ["Tarjeta", s.counts.CARD, s.sales.card],
           ["Transferencia", s.counts.TRANSFER, s.sales.transfer],
+          ...(s.sales.prepaid ? ([["Pagado antes con anticipos de eventos", null, s.sales.prepaid]] as Cell[][]) : []),
           ...(s.counts.MIXED ? ([["Mixtos (ya repartidos arriba)", s.counts.MIXED, null]] as Cell[][]) : []),
         ],
         total: ["Total vendido", s.counts.total, s.sales.total],
@@ -669,7 +674,7 @@ export async function shiftExport(id: number) {
         rows: payments.map((p) => {
           const sp = paymentSplit(p);
           const table = p.order.table?.number;
-          const account = table ? `Mesa ${table}` : p.order.name ? `Para llevar: ${p.order.name}` : `Cuenta #${p.order.id}`;
+          const account = p.event ? `Evento: ${p.order.name ?? `cotización #${p.event.number}`}` : table ? `Mesa ${table}` : p.order.name ? `Para llevar: ${p.order.name}` : `Cuenta #${p.order.id}`;
           const invoice = p.invoices.map((i) => (i.status === "VOID" ? `${i.number} (anulada)` : i.number)).join(", ");
           return [
             p.createdAt,
@@ -683,7 +688,9 @@ export async function shiftExport(id: number) {
             p.tip,
             p.discount,
             invoice,
-            late(p) ? "Llegó después del cierre" : p.reference ? `Ref. ${p.reference}` : "",
+            late(p)
+              ? "Llegó después del cierre"
+              : [sp.prepaid > 0 ? `Pagado antes con anticipos: ${sp.prepaid.toFixed(2)}` : "", p.reference ? `Ref. ${p.reference}` : ""].filter(Boolean).join(" · "),
           ];
         }),
         total: [

@@ -17,7 +17,8 @@ export interface ShiftSummary {
   closedAt: Date | null;
   openingCash: number;
   /** Ventas (sin propina) por forma de pago. Un pago mixto se reparte entre efectivo y lo otro. */
-  sales: { cash: number; card: number; transfer: number; total: number };
+  /** prepaid: parte de los eventos cobrados que ya se había pagado con anticipos (no entra ahora al cajón). */
+  sales: { cash: number; card: number; transfer: number; prepaid: number; total: number };
   /** Cuántos cobros hubo de cada forma (un mixto cuenta aparte). */
   counts: { CASH: number; CARD: number; TRANSFER: number; MIXED: number; total: number };
   discounts: number;
@@ -63,7 +64,7 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
     where: { id: shiftId },
     include: {
       register: { select: { name: true } },
-      payments: { select: { amount: true, tip: true, method: true, cardAmount: true, mixedWith: true, discount: true, syncedAt: true, order: { select: { id: true, user: { select: { name: true } } } } } },
+      payments: { select: { amount: true, tip: true, method: true, cardAmount: true, mixedWith: true, prepaid: true, discount: true, syncedAt: true, order: { select: { id: true, user: { select: { name: true } } } } } },
       movements: { orderBy: { createdAt: "asc" } },
       eventPayments: {
         orderBy: { receivedAt: "asc" },
@@ -73,7 +74,7 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
   });
   if (!shift) return null;
 
-  const sales = { cash: 0, card: 0, transfer: 0, total: 0 };
+  const sales = { cash: 0, card: 0, transfer: 0, prepaid: 0, total: 0 };
   const counts = { CASH: 0, CARD: 0, TRANSFER: 0, MIXED: 0, total: 0 };
   const tips = { cash: 0, other: 0, total: 0 };
   let discounts = 0;
@@ -93,6 +94,7 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
     sales.cash += s.cash;
     sales.card += s.card;
     sales.transfer += s.transfer;
+    sales.prepaid += s.prepaid;
     sales.total += p.amount;
     tips.cash += s.tipCash;
     tips.other += s.tipCard + s.tipTransfer;
@@ -127,7 +129,7 @@ export async function shiftSummary(shiftId: number, db: Db = prisma): Promise<Sh
     closedByName: shift.closedByName,
     closedAt: shift.closedAt,
     openingCash: shift.openingCash,
-    sales: { cash: round2(sales.cash), card: round2(sales.card), transfer: round2(sales.transfer), total: round2(sales.total) },
+    sales: { cash: round2(sales.cash), card: round2(sales.card), transfer: round2(sales.transfer), prepaid: round2(sales.prepaid), total: round2(sales.total) },
     counts,
     discounts: round2(discounts),
     latePayments: { ...latePayments, sales: round2(latePayments.sales), cash: round2(latePayments.cash) },

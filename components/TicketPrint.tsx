@@ -31,6 +31,20 @@ export interface TicketPayment {
   tip?: number;
   /** Descuento aplicado en este cobro. */
   discountInfo?: { label: string; amount: number; subtotal: number } | null;
+  /** Texto en lugar de "Mesa 4" / "Para llevar" (cobro de un evento: "Cotización #3"). */
+  label?: string;
+  /** Cobro de un evento: lo que ya se pagó con anticipos (se cobra solo el saldo). */
+  prepaid?: number;
+}
+
+/** "Anticipos L 1,250.00 · Efectivo L 750.00" cuando parte del total se pagó antes. */
+function prepaidText(p: TicketPayment) {
+  const prepaid = p.prepaid ?? 0;
+  // Pagado completo con anticipos: ya lo dice "Pago: Anticipos"
+  if (prepaid <= 0 || p.method === "PREPAID") return null;
+  const due = Math.round((p.amount - prepaid) * 100) / 100;
+  const rest = due > 0 ? ` · ${PAYMENT_LABEL[p.method] ?? p.method} ${formatMoney(due)}` : "";
+  return `Anticipos ${formatMoney(prepaid)}${rest}${p.reference ? ` · Ref. ${p.reference}` : ""}`;
 }
 
 /**
@@ -55,7 +69,7 @@ export function TicketPrint({
 
   const mesa = payment.order.table.number;
   if (payment.invoice) {
-    const reference = mesa === 0 ? `Para llevar · Pedido #${payment.order.id ?? ""}` : `Mesa ${mesa}`;
+    const reference = payment.label ?? (mesa === 0 ? `Para llevar · Pedido #${payment.order.id ?? ""}` : `Mesa ${mesa}`);
     return createPortal(
       <div className="print-area hidden print:block">
         <InvoiceBody
@@ -63,7 +77,10 @@ export function TicketPrint({
           received={received}
           change={change}
           copy={copy}
-          paymentDetail={payment.method === "MIXED" || payment.reference ? paymentText(payment, formatMoney, PAYMENT_LABEL) : undefined}
+          paymentDetail={
+            prepaidText(payment) ??
+            (payment.method === "MIXED" || payment.reference ? paymentText(payment, formatMoney, PAYMENT_LABEL) : undefined)
+          }
         />
       </div>,
       document.body
@@ -84,7 +101,7 @@ export function TicketPrint({
 
       <div className="mb-2 space-y-0.5">
         <p>Fecha: {new Date(payment.createdAt).toLocaleString("es")}</p>
-        <p>{mesa === 0 ? `Para llevar · Pedido #${payment.order.id ?? ""}` : `Mesa ${mesa}`}</p>
+        <p>{payment.label ?? (mesa === 0 ? `Para llevar · Pedido #${payment.order.id ?? ""}` : `Mesa ${mesa}`)}</p>
         {payment.order.name && <p className="font-bold">Cliente: {payment.order.name}</p>}
         <p>Comprobante #{payment.id}</p>
         {copy && <p className="font-bold">*** COPIA ***</p>}
@@ -140,8 +157,24 @@ export function TicketPrint({
           </div>
         </div>
       )}
+      {(payment.prepaid ?? 0) > 0 && (
+        <div className="mt-1 space-y-0.5">
+          <div className="flex justify-between">
+            <span>Pagado con anticipos</span>
+            <span>−{formatMoney(payment.prepaid ?? 0)}</span>
+          </div>
+          <div className="flex justify-between font-bold">
+            <span>SALDO COBRADO</span>
+            <span>{formatMoney(Math.round((payment.amount - (payment.prepaid ?? 0)) * 100) / 100)}</span>
+          </div>
+        </div>
+      )}
       <p className="mt-1">Pago: {PAYMENT_LABEL[payment.method] ?? payment.method}</p>
-      {(payment.method === "MIXED" || payment.reference) && <p>{paymentText(payment, formatMoney, PAYMENT_LABEL)}</p>}
+      {prepaidText(payment) ? (
+        <p>{prepaidText(payment)}</p>
+      ) : (
+        (payment.method === "MIXED" || payment.reference) && <p>{paymentText(payment, formatMoney, PAYMENT_LABEL)}</p>
+      )}
       {received !== undefined && received > 0 && (
         <>
           <p>Recibido: {formatMoney(received)}</p>

@@ -55,6 +55,7 @@ export function ShiftReport({ s, business }: { s: ShiftSummary; business: string
         <Row label="Efectivo" value={formatMoney(s.sales.cash)} />
         <Row label="Tarjeta" value={formatMoney(s.sales.card)} />
         <Row label="Transferencia" value={formatMoney(s.sales.transfer)} />
+        {s.sales.prepaid > 0 && <Row label="Pagado con anticipos" value={formatMoney(s.sales.prepaid)} />}
         <Row label="TOTAL VENTAS" value={formatMoney(s.sales.total)} bold />
         {s.counts.MIXED > 0 && <p>({s.counts.MIXED} pago(s) mixto(s) repartidos arriba)</p>}
         {s.discounts > 0 && <Row label="Descuentos" value={formatMoney(s.discounts)} />}
@@ -153,7 +154,12 @@ export function ShiftReport({ s, business }: { s: ShiftSummary; business: string
         )}
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <Stat label="Total vendido" value={formatMoney(s.sales.total)} sub={`${s.counts.total} cobros`} Icon={Receipt} />
+          <Stat
+            label="Total vendido"
+            value={formatMoney(s.sales.total)}
+            sub={`${s.counts.total} cobros${s.sales.prepaid > 0 ? ` · ${formatMoney(s.sales.prepaid)} con anticipos` : ""}`}
+            Icon={Receipt}
+          />
           <Stat label="Efectivo" value={formatMoney(s.sales.cash)} Icon={Banknote} />
           <Stat label="Tarjeta" value={formatMoney(s.sales.card)} Icon={CreditCard} />
           <Stat label="Transferencia" value={formatMoney(s.sales.transfer)} Icon={Landmark} />

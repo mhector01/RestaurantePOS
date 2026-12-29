@@ -9,6 +9,7 @@ import { requireAdmin } from "@/lib/session";
 import { currentRestaurantId, getRestaurant } from "@/lib/tenant";
 import { OpError, runOp, type Tx } from "@/lib/ops/db";
 import { lockOpenShift } from "@/lib/cash-movements";
+import { chargeEventSale, type EventChargeInput, type EventChargeResult } from "@/lib/ops/event-charge";
 import {
   EVENT_PAYMENT_METHOD_LABEL,
   EVENT_STATUS_LABEL,
@@ -190,7 +191,8 @@ export async function saveEvent(id: number | null, input: EventInput): Promise<R
 
 const TRANSITIONS: Record<string, string[]> = {
   QUOTE: ["CONFIRMED", "CANCELLED"],
-  CONFIRMED: ["QUOTE", "DONE", "CANCELLED"],
+  // A "Realizado" se llega cobrando el evento (chargeEvent): queda la venta con su factura
+  CONFIRMED: ["QUOTE", "CANCELLED"],
   DONE: ["CONFIRMED"],
   CANCELLED: ["QUOTE"],
 };
@@ -205,6 +207,7 @@ export async function setEventStatus(id: number, status: string, reason = ""): P
       if (!TRANSITIONS[e.status]?.includes(status)) {
         throw new OpError(`No se puede pasar de ${EVENT_STATUS_LABEL[e.status]} a ${EVENT_STATUS_LABEL[status] ?? status}`);
       }
+      if (e.paymentId) throw new OpError("El evento ya se cobró: su venta y su factura quedan como están");
       if (status === "CANCELLED" && why.length < 3) throw new OpError("Escribe el motivo de la cancelación");
       await tx.event.update({ where: { id }, data: { status, cancelReason: status === "CANCELLED" ? why : null } });
     });
@@ -269,6 +272,7 @@ export async function addEventPayment(
     const payment = await runOp(async (tx) => {
       const e = await lockEvent(tx, eventId);
       if (e.status === "CANCELLED") throw new OpError("El evento está cancelado");
+      if (e.paymentId || e.status === "DONE") throw new OpError("El evento ya se cobró");
       if (amount > eventBalance(e) + 0.001) throw new OpError(`Pasa del saldo pendiente`);
       const shiftId = shifts ? await pickShift(tx, input.method, input.shiftId, "in") : null;
       const number = await nextReceiptNumber(tx);
@@ -310,6 +314,7 @@ export async function voidEventPayment(paymentId: number, reason: string, shiftI
       const e = await lockEvent(tx, p.eventId);
       const fresh = await tx.eventPayment.findUniqueOrThrow({ where: { id: paymentId } });
       if (fresh.status !== "ACTIVE") throw new OpError("Ese anticipo ya estaba anulado");
+      if (e.paymentId) throw new OpError("El evento ya se cobró: el anticipo forma parte de su factura");
       const deposit = await tx.cashMovement.findFirst({ where: { eventPaymentId: paymentId, type: "EVENT_DEPOSIT", status: "ACTIVE" } });
       if (deposit) {
         if (await lockOpenShift(tx, deposit.shiftId)) {
@@ -333,5 +338,42 @@ export async function voidEventPayment(paymentId: number, reason: string, shiftI
     });
     refresh(p.eventId);
     return { success: true };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cobrar el evento: una sola factura por el total, descontando los anticipos
+// ---------------------------------------------------------------------------
+
+export async function chargeEvent(
+  eventId: number,
+  input: EventChargeInput & { shiftId?: number | null }
+): Promise<Result & { charge?: EventChargeResult }> {
+  await requireAdmin();
+  return guard(async () => {
+    await requireEvents();
+    const shifts = (await getRestaurant())?.shiftsEnabled === true;
+    const charge = await runOp(async (tx) => {
+      const e = await lockEvent(tx, eventId);
+      if (e.paymentId) throw new OpError("Este evento ya se cobró");
+      if (e.status !== "QUOTE" && e.status !== "CONFIRMED") {
+        throw new OpError(`Un evento ${EVENT_STATUS_LABEL[e.status].toLowerCase()} no se puede cobrar`);
+      }
+      // Con turnos, la venta queda en el turno abierto (como un cobro del punto de venta)
+      let shiftId: number | null = null;
+      if (shifts) {
+        const open = await tx.cashShift.findMany({ where: { status: "OPEN" }, select: { id: true } });
+        if (open.length === 0) throw new OpError("No hay turno de caja abierto: abre uno en el punto de venta para cobrar el evento");
+        if (input.shiftId && open.some((o) => o.id === input.shiftId)) shiftId = input.shiftId;
+        else if (open.length === 1) shiftId = open[0].id;
+        else throw new OpError("Elige en qué caja se cobra");
+        if (!(await lockOpenShift(tx, shiftId))) throw new OpError("Ese turno de caja se acaba de cerrar: vuelve a intentarlo");
+      }
+      const result = await chargeEventSale(tx, e, input, shiftId);
+      await tx.event.update({ where: { id: eventId }, data: { status: "DONE", paymentId: result.paymentId } });
+      return result;
+    });
+    refresh(eventId);
+    return { success: true, charge };
   });
 }

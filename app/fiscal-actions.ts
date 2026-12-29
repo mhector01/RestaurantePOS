@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/session";
 import { normalizeCai, normalizeRtn, normalizeTaxRate, parseInvoiceNumber, type InvoiceLine } from "@/lib/fiscal";
 import { issueInvoice, toInvoiceView } from "@/lib/invoicing";
+import { PAYMENT_LABEL, formatMoney } from "@/lib/config";
 
 type Result = { success: boolean; error?: string };
 
@@ -156,9 +157,23 @@ export async function reissueInvoice(id: number, customer: { rtn?: string; name?
 
 export async function getInvoiceForPrint(id: number) {
   await requireAdmin();
-  const inv = await prisma.invoice.findUnique({ where: { id }, include: { payment: { include: { order: { include: { table: true } } } } } });
+  const inv = await prisma.invoice.findUnique({
+    where: { id },
+    include: { payment: { include: { order: { include: { table: true } }, event: { select: { number: true } } } } },
+  });
   if (!inv) return null;
-  const t = inv.payment.order.table.number;
+  const p = inv.payment;
+  const t = p.order.table.number;
+  if (p.event) {
+    // Evento: lo pagado antes con anticipos y el saldo cobrado al final
+    const due = Math.round((p.amount - p.prepaid) * 100) / 100;
+    const rest = due > 0 ? ` · ${PAYMENT_LABEL[p.method] ?? p.method} ${formatMoney(due)}` : "";
+    return {
+      ...toInvoiceView(inv),
+      reference: `Evento · Cotización #${p.event.number}`,
+      paymentDetail: p.prepaid > 0 && due > 0 ? `Anticipos ${formatMoney(p.prepaid)}${rest}${p.reference ? ` · Ref. ${p.reference}` : ""}` : undefined,
+    };
+  }
   return { ...toInvoiceView(inv), reference: t === 0 ? `Para llevar · Pedido #${inv.orderId}` : `Mesa ${t}` };
 }
 

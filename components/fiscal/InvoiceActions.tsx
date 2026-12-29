@@ -12,14 +12,14 @@ import { normalizeRtn, type InvoiceView } from "@/lib/fiscal";
 import { printWhenReady } from "@/lib/print";
 
 export function InvoiceActions({ id, number, voided }: { id: number; number: string; voided: boolean }) {
-  const [printing, setPrinting] = useState<InvoiceView | null>(null);
+  const [printing, setPrinting] = useState<(InvoiceView & { paymentDetail?: string }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<"void" | "reissue" | null>(null);
   const [reason, setReason] = useState("");
   const [rtn, setRtn] = useState("");
   const [name, setName] = useState("");
 
-  const reprint = async (inv?: InvoiceView, invId = id) => {
+  const reprint = async (inv?: InvoiceView & { paymentDetail?: string }, invId = id) => {
     setBusy(true);
     try {
       const data = inv ?? (await getInvoiceForPrint(invId));
@@ -144,7 +144,7 @@ export function InvoiceActions({ id, number, voided }: { id: number; number: str
       {printing &&
         createPortal(
           <div className="print-area hidden print:block">
-            <InvoiceBody invoice={printing} copy />
+            <InvoiceBody invoice={printing} paymentDetail={printing.paymentDetail} copy />
           </div>,
           document.body
         )}
