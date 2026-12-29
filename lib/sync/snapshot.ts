@@ -81,6 +81,7 @@ async function catalog() {
       shiftsEnabled: restaurant?.shiftsEnabled ?? false,
       withdrawalLimit: restaurant?.withdrawalLimit ?? 0,
       blindClose: restaurant?.blindClose ?? true,
+      removalPin: restaurant?.removalPin ?? false,
       discountLimit: restaurant?.discountLimit ?? 10,
       seniorPercent: restaurant?.seniorPercent ?? 25,
       tipEnabled: restaurant?.tipEnabled ?? true,

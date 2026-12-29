@@ -299,7 +299,13 @@ export function incrementItem(state: LocalState, ctx: OpCtx, lineId: number): Ou
   return { state: s, ops: [op] };
 }
 
-export function removeOne(state: LocalState, ctx: OpCtx, lineId: number): Outcome {
+/** Encargado que autorizó quitar productos (Restaurant.removalPin); viaja con la operación. */
+export interface RemovalAuth {
+  authorizedById: number;
+  authorizedByName: string;
+}
+
+export function removeOne(state: LocalState, ctx: OpCtx, lineId: number, auth?: RemovalAuth): Outcome {
   const s = clone(state);
   const found = findLine(s, lineId);
   if (!found) return { state, ops: [] };
@@ -314,18 +320,19 @@ export function removeOne(state: LocalState, ctx: OpCtx, lineId: number): Outcom
     variant: line.variant,
     price: line.price,
     quantity: 1,
+    ...auth,
   });
   return { state: s, ops: [op] };
 }
 
-export function clearOrder(state: LocalState, ctx: OpCtx, orderId: number): Outcome {
+export function clearOrder(state: LocalState, ctx: OpCtx, orderId: number, auth?: RemovalAuth): Outcome {
   const s = clone(state);
   const order = s.orders.find((o) => o.id === orderId);
   if (!order) return { state, ops: [] };
   order.lines = [];
   order.kitchen = order.kitchen.filter((k) => k.status !== "PENDING");
   settleEmpty(s, order);
-  return { state: s, ops: [makeOp(ctx, "order.clear", { orderUid: order.uid })] };
+  return { state: s, ops: [makeOp(ctx, "order.clear", { orderUid: order.uid, ...auth })] };
 }
 
 export function setName(
@@ -366,13 +373,13 @@ export function createTakeout(
   return { state: s, ops: [openOp(ctx, order)], orderId: order.id, tableId: counter };
 }
 
-export function cancelTakeout(state: LocalState, ctx: OpCtx, orderId: number): Outcome {
+export function cancelTakeout(state: LocalState, ctx: OpCtx, orderId: number, auth?: RemovalAuth): Outcome {
   const order = state.orders.find((o) => o.id === orderId);
   if (!order) return { state, ops: [] };
   if (order.paid > 0) return { error: "El pedido ya tiene pagos registrados; no se puede cancelar." };
   const s = clone(state);
   s.orders = s.orders.filter((o) => o.id !== orderId);
-  return { state: s, ops: [makeOp(ctx, "order.cancelTakeout", { orderUid: order.uid })] };
+  return { state: s, ops: [makeOp(ctx, "order.cancelTakeout", { orderUid: order.uid, ...auth })] };
 }
 
 /** Lo que estaba listo de una cuenta se marca como entregado. */

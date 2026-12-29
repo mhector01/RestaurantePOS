@@ -16,6 +16,7 @@ import type { TipInput } from "@/lib/tips";
 import { lockTable, OpError, runOp, type OpContext, type Tx } from "@/lib/ops/db";
 import * as kitchen from "@/lib/ops/kitchen";
 import * as orders from "@/lib/ops/order";
+import type { RemovalLog } from "@/lib/ops/removals";
 import { charge, type DeviceLine, type InvoiceCustomer, type PayExtra } from "@/lib/ops/charge";
 import { addMovementTx, closeShiftTx, lockShiftForClose, openShiftTx } from "@/lib/ops/cash";
 import { canHandleCash, movementSign } from "@/lib/cash";
@@ -123,6 +124,21 @@ async function cashPerson(tx: Tx, id: unknown, name: unknown) {
   return { id: null, name: String(name ?? "").trim().slice(0, 60) || "Aparato", cashier: false, manager: false };
 }
 
+/**
+ * Quitar productos con el ajuste de autorización encendido: lo hecho en el aparato se respeta y se registra,
+ * pero si no lo hizo ni lo autorizó un encargado queda para revisión. Ajuste apagado: nada de esto.
+ */
+async function removalLog(tx: Tx, p: IncomingOp["payload"], at: Date): Promise<{ log?: RemovalLog; problem?: string }> {
+  if (!(await getRestaurant())?.removalPin) return {};
+  const by = await cashPerson(tx, p.waiterId, null);
+  const auth = p.authorizedById != null ? await cashPerson(tx, p.authorizedById, p.authorizedByName) : null;
+  const manager = auth?.manager ? auth : by.manager ? by : null;
+  return {
+    log: { userName: by.name, authorizedByName: manager?.name ?? null, at, offline: true },
+    problem: manager ? undefined : `${by.name} quitó productos sin autorización de un encargado.`,
+  };
+}
+
 /** Turno de la caja de este aparato (bloqueado para que no cambie mientras se aplica la operación). */
 async function deviceShift(tx: Tx, device: Device, shiftId: number, lock: "share" | "update") {
   const registerId = await registerForDevice(tx, device.registerId);
@@ -192,6 +208,7 @@ async function applyOne(tx: Tx, device: Device, type: OpType, p: IncomingOp["pay
     case "order.removeItem": {
       const order = await requireOrder(tx, p.orderUid);
       if (order.status !== "OPEN") return conflict("Se quitaron productos de una cuenta que ya estaba cobrada.", { orderId: order.id });
+      const { log, problem } = await removalLog(tx, p, at);
       let left = Math.max(1, int(p.quantity) || 1);
       const items = await tx.orderItem.findMany({
         where: { orderId: order.id, productId: int(p.productId), variant: String(p.variant ?? "") },
@@ -201,13 +218,12 @@ async function applyOne(tx: Tx, device: Device, type: OpType, p: IncomingOp["pay
       for (const item of items) {
         if (!Number.isNaN(price) && Math.abs(item.price - price) >= 0.005) continue;
         while (left > 0 && (await tx.orderItem.findUnique({ where: { id: item.id } }))) {
-          await orders.removeOne(tx, item.id, order.tableId);
+          await orders.removeOne(tx, item.id, order.tableId, log);
           left--;
         }
       }
-      return left > 0
-        ? conflict(`No quedaban suficientes en la cuenta: faltaron ${left} por quitar.`, { orderId: order.id })
-        : applied({ orderId: order.id });
+      const problems = [left > 0 ? `No quedaban suficientes en la cuenta: faltaron ${left} por quitar.` : null, problem].filter(Boolean);
+      return problems.length ? conflict(problems.join(" "), { orderId: order.id }) : applied({ orderId: order.id });
     }
 
     case "order.setName": {
@@ -220,15 +236,18 @@ async function applyOne(tx: Tx, device: Device, type: OpType, p: IncomingOp["pay
     case "order.clear": {
       const order = await requireOrder(tx, p.orderUid);
       if (order.status !== "OPEN") return conflict("Se vació una cuenta que ya estaba cobrada.", { orderId: order.id });
-      await orders.clearOrder(tx, order.id, order.tableId);
-      return applied({ orderId: order.id });
+      const { log, problem } = await removalLog(tx, p, at);
+      await orders.clearOrder(tx, order.id, order.tableId, log);
+      return problem ? conflict(problem, { orderId: order.id }) : applied({ orderId: order.id });
     }
 
     case "order.cancelTakeout": {
       const order = await resolveOrder(tx, p.orderUid);
       if (!order) return applied({ duplicate: true });
-      const r = await orders.cancelTakeout(tx, order.id);
-      return r.success ? applied({ orderId: order.id }) : conflict(r.error, { orderId: order.id });
+      const { log, problem } = await removalLog(tx, p, at);
+      const r = await orders.cancelTakeout(tx, order.id, log);
+      if (!r.success) return conflict(r.error, { orderId: order.id });
+      return problem ? conflict(problem, { orderId: order.id }) : applied({ orderId: order.id });
     }
 
     case "kitchen.orderReady": {

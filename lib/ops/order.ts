@@ -3,6 +3,7 @@
 import { loadCombo, resolveCombo, type ComboSelection } from "@/lib/combos";
 import { lockTable, type OpContext, type Tx } from "@/lib/ops/db";
 import { kitchenAddLine, kitchenRemoveLine } from "@/lib/ops/kitchen";
+import { logRemoval, type RemovalLog } from "@/lib/ops/removals";
 
 export function cleanName(name: string) {
   return name.replace(/\s+/g, " ").trim().slice(0, 40);
@@ -102,10 +103,11 @@ export async function incrementItem(tx: Tx, orderItemId: number, mesaId: number)
 }
 
 /** Resta una unidad de un producto. Si llega a cero, quita la línea. */
-export async function removeOne(tx: Tx, orderItemId: number, mesaId: number) {
+export async function removeOne(tx: Tx, orderItemId: number, mesaId: number, log?: RemovalLog) {
   await lockTable(tx, mesaId);
   const item = await tx.orderItem.findUnique({ where: { id: orderItemId }, include: { parts: true } });
   if (!item) return;
+  await logRemoval(tx, log, { kind: "ITEM", orderId: item.orderId, itemId: item.id, quantity: 1 });
 
   if (item.quantity > 1) {
     await tx.orderItem.update({ where: { id: orderItemId }, data: { quantity: item.quantity - 1 } });
@@ -119,10 +121,11 @@ export async function removeOne(tx: Tx, orderItemId: number, mesaId: number) {
 }
 
 /** Quita una línea completa de la comanda (todas sus unidades). */
-export async function deleteLine(tx: Tx, orderItemId: number, mesaId: number) {
+export async function deleteLine(tx: Tx, orderItemId: number, mesaId: number, log?: RemovalLog) {
   await lockTable(tx, mesaId);
   const item = await tx.orderItem.findUnique({ where: { id: orderItemId }, include: { parts: true } });
   if (!item) return;
+  await logRemoval(tx, log, { kind: "ITEM", orderId: item.orderId, itemId: item.id });
   await tx.orderItem.delete({ where: { id: orderItemId } });
   await kitchenRemoveLine(tx, item.orderId, item, item.quantity);
 
@@ -131,9 +134,10 @@ export async function deleteLine(tx: Tx, orderItemId: number, mesaId: number) {
 }
 
 /** Vacía la comanda completa y libera la mesa. */
-export async function clearOrder(tx: Tx, orderId: number, mesaId: number) {
+export async function clearOrder(tx: Tx, orderId: number, mesaId: number, log?: RemovalLog) {
   await lockTable(tx, mesaId);
   if (!(await tx.order.findUnique({ where: { id: orderId } }))) return;
+  await logRemoval(tx, log, { kind: "CLEAR", orderId });
   await tx.orderItem.deleteMany({ where: { orderId } });
   await tx.kitchenItem.deleteMany({ where: { orderId, status: "PENDING" } });
   await settleEmptyOrder(tx, orderId, mesaId);
@@ -199,7 +203,8 @@ export async function createTakeout(
 /** Cancela un pedido para llevar que aún no se ha cobrado. */
 export async function cancelTakeout(
   tx: Tx,
-  orderId: number
+  orderId: number,
+  log?: RemovalLog
 ): Promise<{ success: false; error: string } | { success: true; tableId: number | null }> {
   const order = await tx.order.findUnique({ where: { id: orderId } });
   if (!order) return { success: true, tableId: null };
@@ -207,6 +212,7 @@ export async function cancelTakeout(
   if ((await tx.payment.count({ where: { orderId } })) > 0) {
     return { success: false, error: "El pedido ya tiene pagos registrados; no se puede cancelar." };
   }
+  await logRemoval(tx, log, { kind: "CANCEL", orderId });
   await tx.orderItem.deleteMany({ where: { orderId } });
   await tx.order.delete({ where: { id: orderId } }); // también borra lo que estaba en cocina
   return { success: true, tableId: order.tableId };

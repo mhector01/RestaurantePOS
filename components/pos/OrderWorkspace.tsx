@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmAction } from "./ConfirmAction";
 import { CheckoutDialog } from "./CheckoutDialog";
+import { RemovalPinDialog, type RemovalRequest } from "./RemovalPinDialog";
 import { ComboPicker, type ComboSlotView } from "./ComboPicker";
 import type { ComboSelection } from "@/lib/combo-select";
 import { formatMoney } from "@/lib/config";
@@ -72,6 +73,8 @@ interface Props {
   soldOut?: number[];
   /** Facturación con CAI activa. */
   invoicing?: boolean;
+  /** Quitar productos pide el PIN de un encargado (ajuste encendido y quien atiende no es encargado). */
+  removalPin?: boolean;
   /** Límite de descuento sin autorización y % de tercera edad. */
   discountRules?: DiscountRules;
   /** Propina sugerida del restaurante (pre-cuenta y cobro). */
@@ -121,6 +124,7 @@ export function OrderWorkspace({
   closed,
   soldOut = [],
   invoicing = false,
+  removalPin = false,
   discountRules = { limit: 10, seniorPercent: 25 },
   tipRules = { enabled: true, percent: 10 },
   waiterName = null,
@@ -246,12 +250,38 @@ export function OrderWorkspace({
       await incrementOrderItem(line.id, mesaId);
     });
 
-  const dec = (line: OrderLine) =>
+  // Quitar algo que necesita el PIN de un encargado: se abre el teclado y se hace al autorizar
+  const [removal, setRemoval] = useState<RemovalRequest | null>(null);
+
+  const dec = (line: OrderLine) => {
+    if (line.id < 0) return;
+    if (removalPin) {
+      return setRemoval({
+        title: `Quitar 1 × ${line.name}`,
+        success: `Se quitó 1 × ${line.name}`,
+        run: (pin) => removeProductFromOrder(line.id, mesaId, pin),
+      });
+    }
     startTransition(async () => {
-      if (line.id < 0) return;
       applyOptimistic({ type: "dec", id: line.id });
-      await removeProductFromOrder(line.id, mesaId);
+      const res = await removeProductFromOrder(line.id, mesaId);
+      if (res && !res.success) toast.error(res.error);
     });
+  };
+
+  const cancelOrder = async (id: number, pin?: string) => {
+    const res = await cancelTakeoutOrder(id, pin);
+    if (res.success) {
+      setSheetOpen(false);
+      navigate("/llevar");
+    }
+    return res;
+  };
+  const emptyOrder = async (id: number, pin?: string) => {
+    const res = await clearOrder(id, mesaId, pin);
+    if (res.success) setSheetOpen(false);
+    return res;
+  };
 
   const decProduct = (productId: number) => {
     const line = optimisticItems.find((i) => i.productId === productId && i.id > 0);
@@ -280,20 +310,28 @@ export function OrderWorkspace({
             {count === 0 ? "Sin productos" : `${count} producto${count === 1 ? "" : "s"}`}
           </p>
         </div>
-        {takeout && orderId && paid === 0 ? (
+        {removalPin && orderId && (takeout ? paid === 0 : !isEmpty) ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground hover:text-destructive h-9"
+            onClick={() =>
+              setRemoval(
+                takeout
+                  ? { title: "Cancelar este pedido", success: "Pedido cancelado", run: (pin) => cancelOrder(orderId, pin) }
+                  : { title: "Vaciar la cuenta", success: "Cuenta vaciada", run: (pin) => emptyOrder(orderId, pin) }
+              )
+            }
+          >
+            <Trash2 /> {takeout ? "Cancelar" : "Vaciar"}
+          </Button>
+        ) : takeout && orderId && paid === 0 ? (
           <ConfirmAction
             title="¿Cancelar este pedido?"
             description="Se eliminará el pedido, incluido lo que esté pendiente en cocina."
             confirmLabel="Cancelar pedido"
             successMessage="Pedido cancelado"
-            action={async () => {
-              const res = await cancelTakeoutOrder(orderId);
-              if (res.success) {
-                setSheetOpen(false);
-                navigate("/llevar");
-              }
-              return res;
-            }}
+            action={() => cancelOrder(orderId)}
           >
             <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive h-9">
               <Trash2 /> Cancelar
@@ -305,10 +343,7 @@ export function OrderWorkspace({
             description="Se quitarán todos los productos que aún no se han cobrado y la mesa quedará libre."
             confirmLabel="Vaciar cuenta"
             successMessage="Cuenta vaciada"
-            action={async () => {
-              await clearOrder(orderId, mesaId);
-              setSheetOpen(false);
-            }}
+            action={() => emptyOrder(orderId)}
           >
             <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive h-9">
               <Trash2 /> Vaciar
@@ -593,6 +628,7 @@ export function OrderWorkspace({
       {checkoutDialog}
       {preBill}
       {comboPicker}
+      <RemovalPinDialog request={removal} onClose={() => setRemoval(null)} />
     </div>
   );
 }
