@@ -111,7 +111,8 @@ export async function chargeEventSale(
   await consumeForSale(order.id, consumed, `Evento · Cotización #${event.number} · ${event.customerName}`.slice(0, 200), tx, createdAt);
   await recordSales({ paymentId: payment.id, orderId: order.id, items: soldItems, lines, channel: "EVENTO", at: createdAt }, tx);
   const { invoice, warning } = await issueInvoice(
-    { paymentId: payment.id, orderId: order.id, method, lines, customer: { name: customerName, rtn } },
+    // Con facturación activa, sin CAI se deshace toda la liquidación (los anticipos previos quedan intactos).
+    { paymentId: payment.id, orderId: order.id, method, lines, customer: { name: customerName, rtn }, requireRange: true },
     tx
   );
 
