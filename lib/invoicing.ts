@@ -135,7 +135,8 @@ type Customer = { name?: string | null; rtn?: string | null };
 /**
  * Emite la factura de un pago con el siguiente correlativo del rango vigente.
  * El número se toma con bloqueo de fila, así dos cajas nunca reciben el mismo.
- * Devuelve null (con el motivo) si la facturación está apagada o no hay rango disponible.
+ * Devuelve null si la facturación está apagada. Sin rango disponible devuelve un aviso,
+ * salvo que el cobro requiera un rango para completar la transacción.
  */
 export async function issueInvoice(input: {
   paymentId: number;
@@ -144,6 +145,8 @@ export async function issueInvoice(input: {
   lines: InvoiceLine[];
   customer?: Customer;
   replaces?: number; // id de la factura anulada a la que reemplaza
+  /** Si la facturación está activa, no permite completar el cobro sin un rango CAI utilizable. */
+  requireRange?: boolean;
   /** Descuento sin ISV ("Descuentos y rebajas otorgados"); las líneas ya traen el renglón negativo. */
   discountNet?: number;
   /** Propina voluntaria aceptada: se guarda con la factura e imprime aparte, fuera de los importes. */
@@ -191,7 +194,10 @@ export async function issueInvoice(input: {
         ORDER BY id ASC
         LIMIT 1
         FOR UPDATE`;
-      if (rows.length === 0) return null;
+      if (rows.length === 0) {
+        if (input.requireRange) throw new OpError("No hay un rango CAI vigente. No se registró el cobro del evento; configura un rango disponible y vuelve a intentarlo.");
+        return null;
+      }
       range = await tx.invoiceRange.update({
         where: { id: rows[0].id },
         data: { nextNumber: { increment: 1 } },
